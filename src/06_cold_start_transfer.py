@@ -1,28 +1,22 @@
 """
-模块 6：五折完全留出用户（跨用户 × 跨时间双重留出）冷启动迁移曲线
-----------------------------------------------------------------
+模块 6（LightGBM 极速版）：五折完全留出用户（跨用户 × 跨时间双重留出）冷启动迁移曲线
+-------------------------------------------------------------------------------------
 严格评测协议：
   - 每一折 f ∈ {0..4}：
       * 训练集：split == 'train' (9/15–10/26) 且 user_fold != f（仅 80% 用户）
       * 测试集：split == 'test'  (11/03–11/30) 且 user_fold == f（20% 训练从未见过的用户）
-  - 汇总 5 折全部留出预测，覆盖同一批 86,915 条 11 月测试样本，严格比较 6 个信息阶梯：
-      0. 仅视频内容（含内容 PCA，0 天历史、无画像）
-      1. + 静态用户画像 user_profile（纯冷启动）
-      2. + 1 天个人历史（行为 + 语义匹配）
-      3. + 3 天短期历史（行为 + 语义匹配）
-      4. + 7 天一周历史（行为 + 语义匹配）
-      5. + 28 天完整长短期 + 跨场景特征（完全留出用户上限）
-输出：
-  - outputs/results/cold_start_transfer.json
+  - 汇总 5 折全部留出预测，覆盖同一批 86,915 条 11 月测试样本，严格比较 7 个信息阶梯。
 """
 
 import json
 import time
+import warnings
 
+import lightgbm as lgb
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
 from utils_eval import (
+    INTERACT_RT_COLS,
     INTRINSIC_COLS,
     OUT_RES,
     POP_COLS,
@@ -36,6 +30,15 @@ from utils_eval import (
     load_full_dataframe,
 )
 
+warnings.filterwarnings("ignore", category=UserWarning)
+
+
+def make_split(n: int, seed: int = 42):
+    rng = np.random.RandomState(seed)
+    perm = rng.permutation(n)
+    n_val = int(n * 0.10)
+    return perm[n_val:], perm[:n_val]
+
 
 def run_5fold_unseen_tier(df_tr, df_te, cols):
     N_te = len(df_te)
@@ -43,29 +46,21 @@ def run_5fold_unseen_tier(df_tr, df_te, cols):
     oof_deep = np.zeros(N_te, dtype=np.float64)
     oof_rel = np.zeros(N_te, dtype=np.float64)
 
-    clf_params = dict(
-        max_iter=250,
-        learning_rate=0.05,
-        max_leaf_nodes=31,
-        min_samples_leaf=40,
-        l2_regularization=1.0,
-        early_stopping=True,
-        validation_fraction=0.1,
-        n_iter_no_change=18,
+    base_kw = dict(
+        n_estimators=550,
+        learning_rate=0.04,
+        num_leaves=47,
+        min_child_samples=50,
+        subsample=0.80,
+        subsample_freq=1,
+        colsample_bytree=0.75,
+        reg_lambda=2.5,
+        n_jobs=-1,
+        verbosity=-1,
+        force_col_wise=True,
         random_state=42,
     )
-    reg_params = dict(
-        loss="absolute_error",
-        max_iter=250,
-        learning_rate=0.05,
-        max_leaf_nodes=31,
-        min_samples_leaf=40,
-        l2_regularization=1.0,
-        early_stopping=True,
-        validation_fraction=0.1,
-        n_iter_no_change=18,
-        random_state=42,
-    )
+    cb = [lgb.early_stopping(35, verbose=False)]
 
     X_tr_all = df_tr[cols].values.astype(np.float32)
     X_te_all = df_te[cols].values.astype(np.float32)
@@ -82,19 +77,25 @@ def run_5fold_unseen_tier(df_tr, df_te, cols):
             continue
 
         X_tr_f = X_tr_all[m_tr]
+        ye_f = ye_tr[m_tr]
+        yd_f = yd_tr[m_tr]
         X_te_f = X_te_all[m_te]
 
-        c_eng = HistGradientBoostingClassifier(**clf_params)
-        c_eng.fit(X_tr_f, ye_tr[m_tr])
+        ifit, ies = make_split(len(X_tr_f), seed=42 + f)
+
+        c_eng = lgb.LGBMClassifier(**base_kw)
+        c_eng.fit(X_tr_f[ifit], ye_f[ifit], eval_set=[(X_tr_f[ies], ye_f[ies])], callbacks=cb)
         oof_eng[m_te] = c_eng.predict_proba(X_te_f)[:, 1]
 
-        c_deep = HistGradientBoostingClassifier(**clf_params)
-        c_deep.fit(X_tr_f, yd_tr[m_tr])
+        c_deep = lgb.LGBMClassifier(**base_kw)
+        c_deep.fit(X_tr_f[ifit], yd_f[ifit], eval_set=[(X_tr_f[ies], yd_f[ies])], callbacks=cb)
         oof_deep[m_te] = c_deep.predict_proba(X_te_f)[:, 1]
 
         m_tr_r = m_tr & (yr_tr >= 0)
-        r_rel = HistGradientBoostingRegressor(**reg_params)
-        r_rel.fit(X_tr_all[m_tr_r], yr_tr[m_tr_r])
+        X_tr_r, y_tr_r = X_tr_all[m_tr_r], yr_tr[m_tr_r]
+        irf, ire = make_split(len(X_tr_r), seed=42 + f)
+        r_rel = lgb.LGBMRegressor(objective="regression_l1", **base_kw)
+        r_rel.fit(X_tr_r[irf], y_tr_r[irf], eval_set=[(X_tr_r[ire], y_tr_r[ire])], callbacks=cb)
         oof_rel[m_te] = np.clip(r_rel.predict(X_te_f), 0.0, 1.0)
 
     return evaluate_predictions(df_te, oof_eng, oof_deep, oof_rel)
@@ -111,20 +112,22 @@ def main():
     base_content = INTRINSIC_COLS + POP_COLS + SEM_PCA_COLS + ["sem_has_video_vec"]
     d1_cols = ["d1_vid_cnt", "d1_vid_eng_rate", "d1_vid_deep10_rate", "d1_vid_rel_mean", "sem_sim_d1_comb"]
     d7_cols = ["d7_active_days", "d7_vid_cnt", "d7_vid_eng_rate", "d7_vid_deep10_rate", "d7_vid_rel_mean", "sem_sim_d7_comb"]
+    rt_bundle = RT_TAB_COLS + RT_SEM_COLS + INTERACT_RT_COLS
 
     tiers = [
         ("tier0_content_only", "0 天历史：仅视频内容与多模态文本", 0, base_content),
         ("tier1_plus_profile", "0 天历史：视频内容 + 静态用户画像", 0, base_content + prof_cols),
-        ("tier1b_rt_session", "分钟级实时会话：仅前 1–25 条刚看完视频", 0.1, base_content + prof_cols + RT_TAB_COLS + RT_SEM_COLS),
-        ("tier2_1d_hist", "1 天历史：+ 实时会话与近 1 天行为语义", 1, base_content + prof_cols + RT_TAB_COLS + RT_SEM_COLS + d1_cols),
-        ("tier3_3d_hist", "3 天历史：+ 实时会话与近 3 天短期历史", 3, base_content + prof_cols + RT_TAB_COLS + RT_SEM_COLS + SHORT_TAB_COLS + SEM_SHORT_COLS),
-        ("tier4_7d_hist", "7 天历史：+ 实时会话与近 7 天一周历史", 7, base_content + prof_cols + RT_TAB_COLS + RT_SEM_COLS + SHORT_TAB_COLS + SEM_SHORT_COLS + d7_cols),
+        ("tier1b_rt_session", "分钟级实时会话：仅前 1–25 条刚看完视频", 0.1, base_content + prof_cols + rt_bundle),
+        ("tier2_1d_hist", "1 天历史：+ 实时会话与近 1 天行为语义", 1, base_content + prof_cols + rt_bundle + d1_cols),
+        ("tier3_3d_hist", "3 天历史：+ 实时会话与近 3 天短期历史", 3, base_content + prof_cols + rt_bundle + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"]),
+        ("tier4_7d_hist", "7 天历史：+ 实时会话与近 7 天一周历史", 7, base_content + prof_cols + rt_bundle + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"] + d7_cols),
         ("tier5_28d_full", "28 天完整历史：三时间尺度 + 跨场景全特征", 28, fsets["full_all"]),
     ]
 
-    out = {"protocol": "5-fold unseen-user holdout (train=Sep15-Oct26 80% users, test=Nov3-Nov30 20% unseen users)", "tiers": {}}
-    print(f"[06] Running 5-fold unseen-user cold-start curve on {len(df_te):,} Nov test rows ({df_te['uid'].nunique()} unseen users)...")
+    out = {"protocol": "5-fold unseen-user holdout (train=Sep15-Oct26 80% users, test=Nov3-Nov30 20% unseen users, LightGBM)", "tiers": {}}
+    print(f"[06] Running 5-fold unseen-user cold-start curve (LightGBM) on {len(df_te):,} Nov test rows ({df_te['uid'].nunique()} unseen users)...")
     for key, label, days_hist, cols in tiers:
+        tk0 = time.time()
         m = run_5fold_unseen_tier(df_tr, df_te, cols)
         out["tiers"][key] = {
             "label": label,
@@ -133,7 +136,7 @@ def main():
             "test": m,
         }
         print(
-            f"  {key:20s} ({str(days_hist):>4s}d, {len(cols):3d}f) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
+            f"  {key:20s} ({str(days_hist):>4s}d, {len(cols):3d}f, {time.time()-tk0:4.1f}s) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
             f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}) | NMAE={m['rel_nmae']:.4f}"
         )
 

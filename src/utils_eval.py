@@ -20,6 +20,7 @@ OUT_FIG = BASE_DIR / "outputs" / "figures"
 
 INTRINSIC_COLS = [
     "has_meta", "log_duration", "duration_bin", "is_video_type", "is_verified",
+    "ver_is_media", "ver_is_public_fig", "ver_is_gov", "ver_is_other",
     "log_fans", "has_upload_ts", "log_video_age", "has_caption", "has_ocr", "has_asr",
     "log_caption_len", "log_ocr_len", "log_asr_len", "n_hashtags",
     "hour_sin", "hour_cos", "dow", "is_weekend",
@@ -28,7 +29,10 @@ INTRINSIC_COLS = [
 POP_COLS = [
     "pop_log_show", "pop_log_play", "pop_log_like", "pop_log_comment",
     "pop_log_comp", "pop_log_share", "pop_log_collect", "pop_log_follow",
+    "pop_log_download", "pop_log_reduce_sim", "pop_log_report",
     "pop_like_rate", "pop_comp_rate", "pop_comm_rate", "pop_collect_rate",
+    "pop_share_rate", "pop_follow_rate", "pop_download_rate",
+    "pop_reduce_rate", "pop_report_rate", "pop_neg_pos_ratio",
     "pop_play_show_rate",
 ]
 
@@ -42,11 +46,31 @@ RT_TAB_COLS = [
     "rt_r25_eng_rate", "rt_r25_deep10_rate", "rt_r25_log_pd_mean", "rt_r25_rel_mean",
     "rt_eng_streak", "rt_skip_streak", "rt_log_since_eng",
     "rt_same_day_cnt", "rt_same_day_eng_rate", "rt_same_day_deep_rate", "rt_log_prev_inter_gap",
+    "rt_r10_log_pd_med", "rt_r25_log_pd_med", "rt_r10_rel_med", "rt_r25_rel_med",
+    "rt_pd_trend_3_vs_10", "rt_eng_trend_3_vs_25",
 ]
 
 RT_SEM_COLS = [
     "rt_sem_sim_last_eng", "rt_sem_has_last_eng",
-    "rt_sem_sim_r5_pos", "rt_sem_has_r5_pos",
+    "rt_sem_sim_r5_pos", "rt_sem_max_r5_pos", "rt_sem_has_r5_pos",
+]
+
+RT_CROSS_TAB_COLS = [
+    "rt_x_imm_after_search", "rt_x_imm_after_mall", "rt_x_imm_after_cs",
+    "rt_x_last_is_search", "rt_x_last_is_mall", "rt_x_last_is_cs",
+    "rt_x_steps_since_search", "rt_x_steps_since_mall", "rt_x_steps_since_cs",
+    "rt_x_cnt20_search", "rt_x_cnt20_mall", "rt_x_cnt20_cs",
+    "rt_x_order_search_before_mall",
+    "rt_x_same_day_search", "rt_x_same_day_mall", "rt_x_same_day_cs",
+    "rt_x_log_prev_vid_to_cross", "rt_x_cross_after_prev_vid",
+    "rt_x_last_search_clicked", "rt_x_last_search_is_query",
+    "rt_x_last_mall_log_price", "rt_x_last_mall_nonord",
+]
+
+RT_CROSS_SEM_COLS = [
+    "rt_x_sem_sim_last_search", "rt_x_sem_has_last_search",
+    "rt_x_sem_sim_last_mall", "rt_x_sem_has_last_mall",
+    "rt_x_sem_sim_r3_cross", "rt_x_sem_max_r3_cross", "rt_x_sem_has_r3_cross",
 ]
 
 RT_DRIFT_COLS = [
@@ -65,6 +89,25 @@ LONG_TAB_COLS = [
     "lg_vid_eng_rate", "lg_vid_like_rate", "lg_vid_deep10_rate",
     "lg_vid_comp_rate", "lg_vid_rel_mean", "lg_vid_dis_rate",
     "lg_eng_rate_std", "lg_deep_rate_std",
+    "lg_u_rel_short_dur", "lg_u_rel_med_dur", "lg_u_rel_long_dur",
+    "lg_u_pref_log_dur", "lg_u_rel_matched_dur", "lg_dur_dev_from_pref",
+]
+
+# Physics-based Expected Relative Duration & User-Video Interaction Features (zero leakage!)
+INTERACT_RT_COLS = [
+    "exp_rel_prev1", "exp_rel_r3", "exp_rel_r10_mean", "exp_rel_r10_med", "exp_rel_r25_med",
+    "dur_minus_r10_pd", "dur_minus_r10_med",
+    "ratio_rt3_rt25_eng",
+]
+INTERACT_LONG_COLS = [
+    "exp_rel_sh", "exp_rel_lg", "dur_minus_lg_pd",
+    "ratio_rt10_lg_eng", "ratio_rt10_lg_deep",
+]
+INTERACT_POP_COLS = [
+    "pop_comp_x_exp_rel_med", "pop_like_x_rt10_eng", "pop_like_vs_user_lg",
+]
+INTERACT_SEM_COLS = [
+    "sem_eng_minus_deep", "rt_sem_max_x_rt10_eng",
 ]
 
 GATE_TAB_COLS = [
@@ -96,13 +139,47 @@ SEM_GATE_COLS = ["sem_has_video_vec", "sem_drift_sh_lg", "sem_sim_diff_sh_lg"]
 SEM_PCA_COLS = [f"sem_pca_{i:02d}" for i in range(32)]
 
 
+def add_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
+    """构造 18 维物理期望相对时长 & 用户-视频高阶比值交叉特征（严格基于因果曝光前特征，零泄露）。"""
+    dur = np.maximum(df["duration"].values.astype(np.float32), 1.0)
+    log_dur = df["log_duration"].values.astype(np.float32)
+
+    def exp_rel(log_pd_col: str) -> np.ndarray:
+        est_pd = np.expm1(df[log_pd_col].values.astype(np.float32))
+        return np.clip(est_pd / dur, 0.0, 2.0) / 2.0
+
+    new_cols = {
+        "exp_rel_prev1": exp_rel("rt_prev1_log_pd"),
+        "exp_rel_r3": exp_rel("rt_r3_log_pd_mean"),
+        "exp_rel_r10_mean": exp_rel("rt_r10_log_pd_mean"),
+        "exp_rel_r10_med": exp_rel("rt_r10_log_pd_med"),
+        "exp_rel_r25_med": exp_rel("rt_r25_log_pd_med"),
+        "exp_rel_sh": exp_rel("sh_vid_dur_mean"),
+        "exp_rel_lg": exp_rel("lg_vid_dur_mean"),
+        "dur_minus_r10_pd": log_dur - df["rt_r10_log_pd_mean"].values.astype(np.float32),
+        "dur_minus_r10_med": log_dur - df["rt_r10_log_pd_med"].values.astype(np.float32),
+        "dur_minus_lg_pd": log_dur - df["lg_vid_dur_mean"].values.astype(np.float32),
+        "ratio_rt3_rt25_eng": (df["rt_r3_eng_rate"].values + 0.01) / (df["rt_r25_eng_rate"].values + 0.01),
+        "ratio_rt10_lg_eng": (df["rt_r10_eng_rate"].values + 0.01) / (df["lg_vid_eng_rate"].values + 0.01),
+        "ratio_rt10_lg_deep": (df["rt_r10_deep10_rate"].values + 0.05) / (df["lg_vid_deep10_rate"].values + 0.05),
+        "pop_comp_x_exp_rel_med": df["pop_comp_rate"].values.astype(np.float32) * exp_rel("rt_r10_log_pd_med"),
+        "pop_like_x_rt10_eng": df["pop_like_rate"].values.astype(np.float32) * df["rt_r10_eng_rate"].values.astype(np.float32),
+        "pop_like_vs_user_lg": np.log1p(df["pop_like_rate"].values * 100.0) - np.log1p(df["lg_vid_like_rate"].values * 100.0),
+        "sem_eng_minus_deep": df["sem_sim_lg_eng"].values.astype(np.float32) - df["sem_sim_lg_deep"].values.astype(np.float32),
+        "rt_sem_max_x_rt10_eng": df["rt_sem_max_r5_pos"].values.astype(np.float32) * df["rt_r10_eng_rate"].values.astype(np.float32),
+    }
+    inter_df = pd.DataFrame({k: v.astype(np.float32) for k, v in new_cols.items()}, index=df.index)
+    return pd.concat([df, inter_df], axis=1)
+
+
 def load_full_dataframe() -> tuple[pd.DataFrame, list[str]]:
-    """加载表格特征、GPU 中文文本语义特征与零泄露实时会话特征。"""
+    """加载表格特征、GPU 中文文本语义特征、零泄露实时会话特征与物理交叉特征。"""
     tab = pd.read_parquet(OUT_DATA / "dataset_tabular.parquet")
     txt = pd.read_parquet(OUT_DATA / "text_features.parquet")
     rt = pd.read_parquet(OUT_DATA / "realtime_features.parquet")
     assert len(tab) == len(txt) == len(rt), f"Row mismatch: {len(tab)} vs {len(txt)} vs {len(rt)}"
     df = pd.concat([tab.reset_index(drop=True), txt.reset_index(drop=True), rt.reset_index(drop=True)], axis=1)
+    df = add_interaction_features(df)
     prof_cols = sorted([c for c in df.columns if c.startswith("prof_")])
     return df, prof_cols
 
@@ -111,41 +188,58 @@ def get_feature_sets(prof_cols: list[str]) -> dict[str, list[str]]:
     """返回各类模型、消融实验与三时间尺度 MMoE 分支的特征列集合。"""
     content_all = INTRINSIC_COLS + POP_COLS
     sem_all = SEM_SHORT_COLS + SEM_LONG_COLS + SEM_CROSS_COLS + SEM_GATE_COLS + SEM_PCA_COLS
-    rt_all = RT_TAB_COLS + RT_SEM_COLS + RT_DRIFT_COLS
+    rt_vid_all = RT_TAB_COLS + RT_SEM_COLS + RT_DRIFT_COLS + INTERACT_RT_COLS
+    rt_cross_all = RT_CROSS_TAB_COLS + RT_CROSS_SEM_COLS
+    interact_full = INTERACT_LONG_COLS + INTERACT_POP_COLS + INTERACT_SEM_COLS
 
     no_rt_full = (
         INTRINSIC_COLS + POP_COLS + SHORT_TAB_COLS + LONG_TAB_COLS
         + GATE_TAB_COLS + CROSS_TAB_COLS + prof_cols + sem_all
+        + ["exp_rel_sh", "exp_rel_lg", "dur_minus_lg_pd", "pop_like_vs_user_lg", "sem_eng_minus_deep"]
     )
-    full_all = no_rt_full + rt_all
-    full_no_pop = [c for c in full_all if c not in set(POP_COLS)]
-    no_text_full = (
+    no_rt_cross_seq = (
         INTRINSIC_COLS + POP_COLS + SHORT_TAB_COLS + LONG_TAB_COLS
-        + GATE_TAB_COLS + CROSS_TAB_COLS + prof_cols + RT_TAB_COLS + RT_DRIFT_COLS
+        + GATE_TAB_COLS + CROSS_TAB_COLS + prof_cols + sem_all
+        + rt_vid_all + interact_full
     )
-    no_cross_full = [c for c in full_all if c not in set(CROSS_TAB_COLS + SEM_CROSS_COLS)]
+    full_all = no_rt_cross_seq + rt_cross_all
+    full_no_pop = [c for c in full_all if c not in set(POP_COLS + INTERACT_POP_COLS)]
+    no_text_full = [
+        c for c in full_all
+        if c not in set(sem_all + RT_SEM_COLS + RT_CROSS_SEM_COLS + INTERACT_SEM_COLS)
+    ]
+    no_cross_full = [
+        c for c in full_all
+        if c not in set(CROSS_TAB_COLS + SEM_CROSS_COLS + rt_cross_all)
+    ]
 
     return {
         "content_intrinsic_only": INTRINSIC_COLS,
         "content_only": content_all,
         "content_plus_profile": content_all + prof_cols,
-        "realtime_only": content_all + prof_cols + RT_TAB_COLS + RT_SEM_COLS,
-        "short_only": content_all + prof_cols + SHORT_TAB_COLS + SEM_SHORT_COLS,
-        "long_only": content_all + prof_cols + LONG_TAB_COLS + SEM_LONG_COLS,
+        "realtime_only": content_all + prof_cols + RT_TAB_COLS + RT_SEM_COLS + INTERACT_RT_COLS + rt_cross_all,
+        "short_only": content_all + prof_cols + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"],
+        "long_only": content_all + prof_cols + LONG_TAB_COLS + SEM_LONG_COLS + ["exp_rel_lg", "dur_minus_lg_pd", "pop_like_vs_user_lg"],
         "no_realtime_full": no_rt_full,
+        "no_rt_cross_seq": no_rt_cross_seq,
         "no_text_full": no_text_full,
         "no_cross_full": no_cross_full,
         "full_no_pop": full_no_pop,
         "full_all": full_all,
-        # 5-Expert Three-Timescale MMoE branches
+        # 5-Expert Three-Timescale Unified Cross-Scene MMoE branches (clean decoupling, no rare-binary gate spikes)
         "mmoe_content": INTRINSIC_COLS + POP_COLS + SEM_PCA_COLS + ["sem_has_video_vec"],
-        "mmoe_rt": RT_TAB_COLS + RT_SEM_COLS,
-        "mmoe_short": SHORT_TAB_COLS + SEM_SHORT_COLS,
-        "mmoe_long": LONG_TAB_COLS + SEM_LONG_COLS,
-        "mmoe_cross": CROSS_TAB_COLS + SEM_CROSS_COLS,
+        "mmoe_rt": RT_TAB_COLS + RT_SEM_COLS + INTERACT_RT_COLS + [
+            "rt_x_steps_since_search", "rt_x_steps_since_mall", "rt_x_log_prev_vid_to_cross",
+            "pop_comp_x_exp_rel_med", "pop_like_x_rt10_eng", "rt_sem_max_x_rt10_eng",
+        ],
+        "mmoe_short": SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"],
+        "mmoe_long": LONG_TAB_COLS + SEM_LONG_COLS + ["exp_rel_lg", "dur_minus_lg_pd", "ratio_rt10_lg_eng", "ratio_rt10_lg_deep", "pop_like_vs_user_lg", "sem_eng_minus_deep"],
+        "mmoe_cross": CROSS_TAB_COLS + SEM_CROSS_COLS + RT_CROSS_TAB_COLS + RT_CROSS_SEM_COLS,
         "mmoe_profile": prof_cols,
         "mmoe_gate": GATE_TAB_COLS + SEM_GATE_COLS + RT_DRIFT_COLS + [
             "rt_has_hist", "rt_same_day_cnt", "rt_eng_streak", "rt_skip_streak", "rt_log_since_eng",
+            "rt_pd_trend_3_vs_10", "rt_eng_trend_3_vs_25",
+            "rt_x_steps_since_search", "rt_x_steps_since_mall",
             "sh_has_hist", "lg_has_hist", "sh_vid_cnt", "lg_vid_cnt",
             "sh_active_days", "lg_active_days", "lg_eng_rate_std", "lg_deep_rate_std", "has_meta",
         ],

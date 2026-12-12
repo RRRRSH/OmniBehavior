@@ -2,10 +2,9 @@
 raw_user_data/
 .cache/
 
-# Large intermediate embedding & raw text caches (reproducible via 02 & 03)
+# Files exceeding GitHub's hard 100 MiB single-file limit (reproducible via 02b / 03)
 outputs/data/unique_text_embs_f16.npy
-outputs/data/unique_texts.parquet
-outputs/data/daily_text_events.parquet
+outputs/data/rt_seq_12.npy
 
 # Python / OS / IDE artifacts
 __pycache__/

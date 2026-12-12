@@ -30,8 +30,10 @@ def load_json(name: str) -> dict:
         return json.load(f)
 
 
-def make_fig00_architecture():
-    """图 0：三时间尺度软门控多任务网络（MMoE）整体架构与防泄露训练流程图（PPT 方法论页专用）。"""
+def make_fig00_architecture(base_abl: dict, mmoe_res: dict):
+    """图 0：GRU+目标注意力三时间尺度软门控多任务网络（MMoE）整体架构与防泄露训练流程图（PPT 方法论页专用）。"""
+    n_full = base_abl["feature_counts"]["full_all"]
+    bd = mmoe_res["branch_dims"]
     fig, ax = plt.subplots(figsize=(16.0, 9.2), facecolor="white")
     ax.set_xlim(0, 100)
     ax.set_ylim(0, 62)
@@ -52,15 +54,15 @@ def make_fig00_architecture():
         ax.add_patch(arr)
 
     # Title banner
-    ax.text(50, 59.8, "图 0：三时间尺度软门控多任务网络（Three-Timescale Gated MMoE）架构与防泄露训练全流程",
-            ha="center", va="center", fontsize=14, fontweight="bold", color="#0F172A")
+    ax.text(50, 59.8, "图 0：GRU+目标注意力三时间尺度软门控多任务网络（GRU-Attn MMoE）架构与防泄露全流程",
+            ha="center", va="center", fontsize=13.8, fontweight="bold", color="#0F172A")
 
     # Top strip: Data Audit & Time Split Pipeline
     box(2, 50.0, 22.5, 7.2, "① 原始日志法医级体检", "200人·212万事件 (91天)\n剔除直播断档/items泄露\n禁用视频结束时间差泄露",
         fc="#FEF2F2", ec="#DC2626", tc="#991B1B")
-    box(26.8, 50.0, 22.5, 7.2, "② 严格因果切分与等距抽样", "热身:9/01–14 | 训练:9/15–10/26\n验证:10/27–11/02 | 终考:11/03–30\n1/8抽样(20.9万条)保持自然分布",
+    box(26.8, 50.0, 22.5, 7.2, "② 严格因果切分与4倍扩容", "热身:9/01–14 | 训练:41.5万条(1/2)\n验证:1.8万条(1/8) | 终考:8.69万条\n严格按时间切分·零未来穿越",
         fc="#EFF6FF", ec="#2563EB", tc="#1E40AF")
-    box(51.6, 50.0, 22.5, 7.2, "③ GPU 多模态中文语义编码", "RTX 3070 Ti · BGE-Small-ZH\n编码 27.4万去重标题/OCR/ASR\n前缀和构造零泄露兴趣余弦匹配",
+    box(51.6, 50.0, 22.5, 7.2, "③ GPU 多模态中文语义编码", "RTX 3070 Ti · BGE-Small-ZH\n编码 45.4万去重标题/OCR/ASR\n前缀和+Max池化兴趣余弦匹配",
         fc="#ECFDF5", ec="#059669", tc="#065F46")
     box(76.4, 50.0, 21.6, 7.2, "④ 双重留出泛化评估体系", "跨时间(11月终考) + 5折未见用户\nGlobal / Within-User AUC\nPR-AUC · NMAE · Top-K Lift",
         fc="#F5F3FF", ec="#7C3AED", tc="#5B21B6")
@@ -70,31 +72,31 @@ def make_fig00_architecture():
 
     # Divider label
     ax.plot([2, 98], [47.8, 47.8], ls="--", color="#CBD5E1", lw=1.2)
-    ax.text(50, 46.5, "▼ 核心模型架构：184 维零泄露三时间尺度特征输入 → 5 专业专家解耦表征 → 任务专属软门控路由 → 三任务协同预测 + GBDT 互补融合 ▼",
-            ha="center", va="center", fontsize=9.8, fontweight="bold", color="#334155")
+    ax.text(50, 46.5, f"▼ 核心模型架构：{n_full} 维全场景特征 + 12×10 有序实时序列 → 5 专业专家解耦 → 任务专属软门控 → 三任务协同 + 深度GBDT融合 ▼",
+            ha="center", va="center", fontsize=9.4, fontweight="bold", color="#334155")
 
     # Layer 1: 5 Feature Inputs + Gate Context (y = 36.2..43.8)
     in_specs = [
-        (2.0,  "实时会话特征 (35维)", "前1/3/10/25条已完成视频\n连赞/连划动量+实时语义", "#FFF7ED", "#EA580C", "#9A3412"),
-        (18.0, "短期历史特征 (16维)", "近 3 天视频活跃/互动\n+ 短期BGE语义相似度", "#FEFCE8", "#CA8A04", "#854D0E"),
-        (34.0, "长期习惯特征 (18维)", "前 25 天稳定基线/波动\n+ 长期BGE语义相似度", "#EFF6FF", "#2563EB", "#1E40AF"),
-        (50.0, "跨场景+画像 (38维)", "搜索/商城/广告/客服轨迹\n+ 年龄性别学历育儿画像", "#ECFDF5", "#059669", "#065F46"),
-        (66.0, "视频内容情境 (65维)", "时长/作者粉丝/全站热度\n+ BGE 32维内容主题向量", "#F5F3FF", "#7C3AED", "#5B21B6"),
-        (82.0, "路况门控信号 (27维)", "实时连划/连赞·近3天活跃\n长短期行为与语义漂移度", "#FDF2F8", "#DB2777", "#9D174D"),
+        (2.0,  f"实时有序序列 ({bd['rt']}维+12×10)", "前12条视频序列+中位数趋势\n物理期望时长+Max语义匹配", "#FFF7ED", "#EA580C", "#9A3412"),
+        (18.0, f"短期历史特征 ({bd['s']}维)", "近 3 天视频活跃/互动\n+ 短期BGE语义与期望时长", "#FEFCE8", "#CA8A04", "#854D0E"),
+        (34.0, f"长期习惯特征 ({bd['l']}维)", "前 25 天基线+分时长桶习惯\n+ 长期BGE语义与偏好偏差", "#EFF6FF", "#2563EB", "#1E40AF"),
+        (50.0, f"跨场景+画像 ({bd['cr']+bd['p']}维)", "搜索/商城/客服实时顺序\n商品属性/语义+静态画像", "#ECFDF5", "#059669", "#065F46"),
+        (66.0, f"视频内容情境 ({bd['c']}维)", "时长/认证/热度/负反馈率\n+ BGE 32维内容主题向量", "#F5F3FF", "#7C3AED", "#5B21B6"),
+        (82.0, f"路况门控信号 ({bd['g']}维)", "实时连划/趋势·刚搜/刚逛\n近3天活跃与长短期语义漂移", "#FDF2F8", "#DB2777", "#9D174D"),
     ]
     for x, t, b, fc, ec, tc in in_specs:
-        box(x, 36.2, 14.8, 7.6, t, b, fc=fc, ec=ec, tc=tc, tsize=9.2, bsize=7.7)
+        box(x, 36.2, 14.8, 7.6, t, b, fc=fc, ec=ec, tc=tc, tsize=8.8, bsize=7.6)
 
     # Layer 2: 5 Experts + Soft Gate Network (y = 24.5..32.0)
     exp_specs = [
-        (2.0,  "专家 E0：实时心流", "Residual MLP (96维)\n捕捉分钟级刷屏状态", "#FFEDD5", "#EA580C", "#9A3412"),
-        (18.0, "专家 E1：短期习惯", "Residual MLP (96维)\n捕捉近 3 天兴趣情绪", "#FEF9C3", "#CA8A04", "#854D0E"),
-        (34.0, "专家 E2：长期人格", "Residual MLP (96维)\n捕捉月级稳定消费偏好", "#DBEAFE", "#2563EB", "#1E40AF"),
-        (50.0, "专家 E3：跨场景画像", "High-Dropout MLP (96维)\n融合搜索商城与人口特征", "#D1FAE5", "#059669", "#065F46"),
-        (66.0, "专家 E4：纯内容情境", "Content Encoder (96维)\n独立表征视频自身吸引力", "#EDE9FE", "#7C3AED", "#5B21B6"),
+        (2.0,  "专家 E0：GRU+目标注意力", "1层GRU + DIN Target Attn\n按候选视频检索近12条心流", "#FFEDD5", "#EA580C", "#9A3412"),
+        (18.0, "专家 E1：短期习惯", "Residual MLP (112维)\n捕捉近 3 天兴趣情绪", "#FEF9C3", "#CA8A04", "#854D0E"),
+        (34.0, "专家 E2：长期人格", "Residual MLP (112维)\n捕捉分时长桶稳定偏好", "#DBEAFE", "#2563EB", "#1E40AF"),
+        (50.0, "专家 E3：跨场景画像", "High-Dropout MLP (112维)\n融合搜索商城与人口特征", "#D1FAE5", "#059669", "#065F46"),
+        (66.0, "专家 E4：纯内容情境", "Content Encoder (112维)\n独立表征视频自身吸引力", "#EDE9FE", "#7C3AED", "#5B21B6"),
     ]
     for x, t, b, fc, ec, tc in exp_specs:
-        box(x, 24.5, 14.8, 7.5, t, b, fc=fc, ec=ec, tc=tc, tsize=9.3, bsize=7.8)
+        box(x, 24.5, 14.8, 7.5, t, b, fc=fc, ec=ec, tc=tc, tsize=9.0, bsize=7.7)
         arrow(x + 7.4, 36.0, x + 7.4, 32.2, ec, lw=1.6)
 
     # Gate box on right
@@ -104,15 +106,15 @@ def make_fig00_architecture():
 
     # Layer 3: Gated Weighted Fusion + Shared Skip (y = 14.2..20.5)
     box(10.0, 14.2, 62.0, 6.2, "按任务动态加权融合 + PLE 轻量化共享残差直通",
-        "h_task = Σ g_k(x_gate) · E_k  +  σ(α) · h_shared    （联合损失：2.0·BCE_互动 + 1.0·BCE_深看 + 2.5·SmoothL1_时长，3种子集成）",
-        fc="#F8FAFC", ec="#0F172A", tc="#0F172A", tsize=10.2, bsize=8.4, lw=1.8)
+        "h_task = Σ g_k(x_gate) · E_k  +  σ(α) · h_shared    （联合损失：2.0·BCE_互动 + 1.0·BCE_深看 + 3.5·SharpL1_时长，3种子集成）",
+        fc="#F8FAFC", ec="#0F172A", tc="#0F172A", tsize=10.1, bsize=8.3, lw=1.8)
     for x, _, _, _, ec, _ in exp_specs:
         arrow(x + 7.4, 24.3, x + 7.4 if x > 10 else 15.0, 20.6, ec, lw=1.4)
     arrow(82.0, 26.2, 72.2, 17.5, "#DB2777", lw=2.0, rad=-0.12)
 
     # Parallel GBDT branch on bottom right
-    box(76.5, 12.2, 21.3, 8.2, "强树模型基线 (GBDT)", "184 维直方图梯度提升树\n擅长表格阈值硬切分\n与 MMoE 50/50 互补集成",
-        fc="#F0FDF4", ec="#15803D", tc="#14532D", tsize=9.6, bsize=8.0, lw=1.7)
+    box(76.5, 12.2, 21.3, 8.2, "深度多树集成 (GBDT)", f"{n_full} 维 3 深度直方图树集成\nL1 损失直击 NMAE 误差\n与 GRU-MMoE 50/50 无参互补融合",
+        fc="#F0FDF4", ec="#15803D", tc="#14532D", tsize=9.5, bsize=7.9, lw=1.7)
 
     # Layer 4: 3 Multi-Task Outputs (y = 2.2..10.0)
     out_specs = [
@@ -165,18 +167,20 @@ def make_fig04_semantic_and_ablation(sem_gap: dict, base_abl: dict):
     ax1.set_title("(A) 跨场景语义鸿沟：BGE-Small 纯文本排序力（零表格特征）", fontsize=11.5, fontweight="bold", loc="left", pad=10)
 
     abl = base_abl["ablations"]
+    n_full = base_abl["feature_counts"]["full_all"]
     abl_order = [
         ("content_intrinsic_only", "1. 仅曝光前固有内容"),
-        ("content_only", "2. 视频内容(含热度)"),
+        ("content_only", "2. 视频内容(含热度/负反馈)"),
         ("content_plus_profile", "3. +静态画像(0天)"),
-        ("realtime_only", "4. +仅实时会话(分钟级)"),
+        ("realtime_only", "4. +仅全场景实时序列"),
         ("short_only", "5. +仅短期历史(3天)"),
         ("long_only", "6. +仅长期历史(25天)"),
-        ("no_realtime_full", "7. 消融：去实时会话"),
-        ("no_text_full", "8. 消融：去中文语义"),
-        ("no_cross_full", "9. 消融：去跨场景"),
-        ("full_no_pop", "10. 消融：去全站热度"),
-        ("full_all", "11. 三时间尺度全量融合"),
+        ("no_realtime_full", "7. 消融：去全部实时序列"),
+        ("no_rt_cross_seq", "8. 消融：去跨场景实时顺序"),
+        ("no_text_full", "9. 消融：去中文语义"),
+        ("no_cross_full", "10. 消融：去全部跨场景"),
+        ("full_no_pop", "11. 消融：去全站热度"),
+        ("full_all", f"12. 全场景三尺度融合({n_full}维)"),
     ]
     y = np.arange(len(abl_order))
     wu_eng = [abl[k]["test"]["eng_within_user_auc"] for k, _ in abl_order]
@@ -205,7 +209,7 @@ def make_fig04_semantic_and_ablation(sem_gap: dict, base_abl: dict):
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=3, fontsize=8.8, frameon=True)
-    ax2.set_title("(B) 11 组特征消融：实时会话带来跃升、语义与去热度均稳健", fontsize=11.5, fontweight="bold", loc="left", pad=10)
+    ax2.set_title("(B) 12 组特征消融：全场景实时序列带来全面跃升、去热度稳健", fontsize=11.3, fontweight="bold", loc="left", pad=10)
 
     fig.suptitle("图 4：GPU 中文语义鸿沟实证与三时间尺度特征消融分析", fontsize=13.5, fontweight="bold", y=1.01)
     fig.tight_layout()
@@ -220,10 +224,10 @@ def make_fig05_model_comparison(base_abl: dict, mmoe_res: dict):
     models = [
         ("启发式\n历史均值", base_abl["baselines"]["heuristic_user_hist"]["test"]),
         ("线性基线\nLR/Ridge", base_abl["baselines"]["linear_full"]["test"]),
-        ("强树基线\nGBDT", base_abl["baselines"]["gbdt_full"]["test"]),
+        ("深度集成\nGBDT", base_abl["baselines"]["gbdt_full"]["test"]),
         ("单塔拼接\nMLP", mmoe_res["models"]["single_mlp"]["test"]),
         ("固定融合\n5-Expert", mmoe_res["models"]["fixed_blend_dual_expert"]["test"]),
-        ("三尺度\n软门控MMoE", mmoe_res["models"]["soft_gated_mmoe"]["test"]),
+        ("GRU-Attn\n软门控MMoE", mmoe_res["models"]["soft_gated_mmoe"]["test"]),
     ]
     if "hybrid_gbdt_mmoe" in mmoe_res["models"]:
         models.append(("GBDT+MMoE\n混合集成", mmoe_res["models"]["hybrid_gbdt_mmoe"]["test"]))
@@ -254,9 +258,13 @@ def make_fig05_model_comparison(base_abl: dict, mmoe_res: dict):
 
     ax1_r = ax1.twinx()
     ax1_r.plot(x, nmae, color="#DC2626", marker="D", lw=2.2, ms=6.5, zorder=10, label="连续观看时长 NMAE（右轴，越低越好）")
-    for xi, nv in zip(x, nmae):
-        ax1_r.text(xi, nv - 0.008, f"{nv:.4f}", ha="center", va="top", fontsize=7.8, color="#B91C1C", fontweight="bold",
-                   bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.85))
+    for xi, nv in enumerate(nmae):
+        if xi == 0:
+            ax1_r.text(xi + 0.14, nv + 0.004, f"{nv:.4f}", ha="left", va="bottom", fontsize=7.8, color="#B91C1C", fontweight="bold",
+                       bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="#FECACA", alpha=0.92))
+        else:
+            ax1_r.text(xi, nv - 0.008, f"{nv:.4f}", ha="center", va="top", fontsize=7.8, color="#B91C1C", fontweight="bold",
+                       bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.85))
     ax1_r.set_ylabel("连续相对时长 NMAE（越低越好）", color="#B91C1C", fontsize=10)
     ax1_r.tick_params(axis="y", labelcolor="#B91C1C")
     ax1_r.set_ylim(min(nmae) - 0.032, max(nmae) + 0.035)
@@ -504,7 +512,7 @@ def make_fig08_business_lift(mmoe_res: dict):
     valid_x = x[:5]
     valid_r = recalls[:5]
     ax1_r.plot(valid_x, valid_r, color="#DC2626", marker="o", lw=2.4, ms=7.5, zorder=10, label="累积捕获真实互动比例（右轴 %）")
-    offsets_r = [(0.12, -10.5), (0.35, 7.5), (0.0, 5.0), (0.0, 5.0), (0.0, 4.5)]
+    offsets_r = [(0.16, -9.5), (0.48, 2.5), (0.0, 5.5), (0.0, 5.5), (0.0, 4.8)]
     for xi, rv, (dx, dy) in zip(valid_x, valid_r, offsets_r):
         ax1_r.text(xi + dx, rv + dy, f"捕获{rv:.1f}%", ha="center", va="bottom", fontsize=8.2, color="#B91C1C", fontweight="bold",
                    bbox=dict(boxstyle="round,pad=0.14", fc="white", ec="#FECACA", alpha=0.92))
@@ -552,16 +560,110 @@ def make_fig08_business_lift(mmoe_res: dict):
     plt.close(fig)
 
 
-def write_markdown_report(audit: dict, ts_audit: dict, sem_gap: dict, base_abl: dict, mmoe_res: dict, gate_res: dict, cs_res: dict, cases: list):
+def make_fig09_cross_scene_dynamics(dyn: dict, base_abl: dict):
+    """图 9（层级 1 专属）：全场景 24h 时间节律、30 分钟跨场景转移矩阵与刚搜/刚逛/刚找客服瞬时行为效应。"""
+    fig, axes = plt.subplots(1, 3, figsize=(17.2, 5.5), facecolor="white", gridspec_kw={"width_ratios": [1.18, 1.0, 1.12]})
+
+    # Panel A: 24h rhythm across 4 stable scenes
+    ax = axes[0]
+    hrs = np.arange(24)
+    sc_styles = [
+        ("视频浏览", "#2563EB", "-", "o"),
+        ("搜索行为", "#0D9488", "--", "s"),
+        ("商城购物", "#F59E0B", "-", "^"),
+        ("电商客服对话", "#DC2626", "-", "D"),
+    ]
+    for sc, col, ls, mk in sc_styles:
+        vals = dyn["hourly_rhythm"][sc]["hourly_pct"]
+        pk = dyn["hourly_rhythm"][sc]["peak_hour"]
+        ax.plot(hrs, vals, color=col, ls=ls, marker=mk, ms=4.2, lw=2.0, label=f"{sc} (峰值{pk:02d}点)")
+    ax.set_xticks([0, 4, 8, 12, 16, 20, 23])
+    ax.set_xticklabels(["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "23:00"], fontsize=8.8)
+    ax.set_ylabel("占该场景全天事件比例 (%)", fontsize=10)
+    ax.set_xlabel("一天内时段（东八区）", fontsize=10)
+    ax.grid(True, ls="--", alpha=0.35)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.legend(loc="upper left", fontsize=8.3, frameon=True)
+    ax.set_title("(A) 4 大平稳场景 24 小时行为节律分化", fontsize=11.3, fontweight="bold", loc="left", pad=8)
+
+    # Panel B: 30-min Cross-Scene Transition Heatmap (log1p color scale, exact counts annotated)
+    ax = axes[1]
+    mat = np.array(dyn["transitions_30m_matrix"], dtype=np.float64)
+    log_mat = np.log1p(mat)
+    im = ax.imshow(log_mat, cmap="YlGnBu", aspect="auto")
+    s_labels = ["视频浏览", "搜索行为", "商城购物", "电商客服"]
+    ax.set_xticks(range(4))
+    ax.set_yticks(range(4))
+    ax.set_xticklabels(s_labels, fontsize=9.2, rotation=20, ha="right")
+    ax.set_yticklabels(s_labels, fontsize=9.2)
+    ax.set_xlabel("下一跳场景（30 分钟内）", fontsize=10)
+    ax.set_ylabel("当前场景", fontsize=10)
+    vmax = log_mat.max()
+    for i in range(4):
+        for j in range(4):
+            val = int(mat[i, j])
+            txt = "—" if i == j else f"{val:,}"
+            col = "white" if log_mat[i, j] > vmax * 0.58 else "#0F172A"
+            ax.text(j, i, txt, ha="center", va="center", fontsize=9.2, fontweight="bold", color=col)
+    ax.set_title("(B) 30 分钟内跨场景切换矩阵（短视频为枢纽）", fontsize=11.3, fontweight="bold", loc="left", pad=8)
+
+    # Panel C: Post-Cross-Scene (<=30m) Immediate Video Behavior Shift
+    ax = axes[2]
+    ps = dyn["post_cross_scene_30m_video_behavior"]
+    cats = [
+        ("normal", "平时刷视频\n(>30m无跨场景)"),
+        ("after_mall", "刚逛商城后\n(≤30m内)"),
+        ("after_cs", "刚找客服后\n(≤30m内)"),
+        ("after_search", "刚搜索后\n(≤30m内)"),
+    ]
+    x = np.arange(len(cats))
+    eng_r = [ps[k]["engage_rate"] * 100 for k, _ in cats]
+    deep_r = [ps[k]["deep10_rate"] * 100 for k, _ in cats]
+
+    w = 0.36
+    b1 = ax.bar(x - w/2, eng_r, width=w, color="#2563EB", alpha=0.90, label="显式互动率（左轴 %）")
+    for bar, v in zip(b1, eng_r):
+        ax.text(bar.get_x() + bar.get_width()/2, v + 0.12, f"{v:.2f}%", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#1E40AF")
+    ax.set_xticks(x)
+    ax.set_xticklabels([cn for _, cn in cats], fontsize=8.6)
+    ax.set_ylabel("短视频显式互动率 (%)", color="#1E40AF", fontsize=10)
+    ax.tick_params(axis="y", labelcolor="#1E40AF")
+    ax.set_ylim(0, max(eng_r) + 1.35)
+    ax.grid(axis="y", ls="--", alpha=0.32)
+    ax.spines["top"].set_visible(False)
+
+    ax_r = ax.twinx()
+    b2 = ax_r.bar(x + w/2, deep_r, width=w, color="#10B981", alpha=0.88, label="深度观看≥10s（右轴 %）")
+    for bar, v in zip(b2, deep_r):
+        ax_r.text(bar.get_x() + bar.get_width()/2, v + 0.7, f"{v:.1f}%", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#065F46")
+    ax_r.set_ylabel("深度观看率 ≥10s (%)", color="#065F46", fontsize=10)
+    ax_r.tick_params(axis="y", labelcolor="#065F46")
+    ax_r.set_ylim(25, 53)
+    ax_r.spines["top"].set_visible(False)
+
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax_r.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8.0, frameon=True)
+    ax.set_title("(C) 跨场景瞬时顺序效应：刚搜完互动率近腰斩", fontsize=11.3, fontweight="bold", loc="left", pad=8)
+
+    fig.suptitle("图 9：全场景 24 小时时间节律、跨场景转移路径与瞬时顺序效应（层级 1 深度洞察）", fontsize=13.5, fontweight="bold", y=1.02)
+    fig.tight_layout()
+    fig.savefig(OUT_FIG / "fig09_cross_scene_dynamics.png", bbox_inches="tight")
+    plt.close(fig)
+
+
+def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict, base_abl: dict, mmoe_res: dict, gate_res: dict, cs_res: dict, cases: list):
     la = audit["live_audit"]
     vm = audit["vid_meta"]
     bl = mmoe_res["business_lift"]["hybrid_gbdt_mmoe"]
+    n_full = base_abl["feature_counts"]["full_all"]
 
     lines = []
-    lines.append("# OmniBehavior 完整实验结果与汇报素材总报告（三时间尺度升级版）")
+    lines.append("# OmniBehavior 完整实验结果与汇报素材总报告（终极优化版）")
     lines.append("")
     lines.append("> **题目**：《长周期跨场景视角下的快手用户短视频多维交互预测：内容语义、三时间尺度记忆与冷启动泛化》  ")
-    lines.append("> 本文档由全流程可复现代码自动汇总生成，涵盖 **3 项工业日志法医级审计、184 维零泄露三时间尺度特征、5 专家软门控 MMoE、Top-K 业务命中率与 5 折冷启动迁移曲线**，共配 9 张 300 DPI 中文高清汇报图（`fig00`–`fig08`）。")
+    lines.append(f"> 本文档由全流程可复现代码自动汇总生成，涵盖 **3 项工业日志法医级审计、4 倍扩容训练集（41.5 万条）与同口径 11 月终考集（86,915 条）、{n_full} 维零泄露全场景特征 + 12×10 有序实时序列、GRU+目标注意力 5 专家软门控 MMoE、Top-K 业务命中率与 5 折冷启动迁移曲线**，共配 10 张 300 DPI 中文高清汇报图（`fig00`–`fig09`）。")
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -583,14 +685,15 @@ def write_markdown_report(audit: dict, ts_audit: dict, sem_gap: dict, base_abl: 
 
     rows_m = [
         ("启发式基线（仅长期历史均值）", base_abl["baselines"]["heuristic_user_hist"]["test"]),
-        ("线性基线（LR / Ridge 184维）", base_abl["baselines"]["linear_full"]["test"]),
-        ("强树模型基线（GBDT 184维）", base_abl["baselines"]["gbdt_full"]["test"]),
-        ("单塔多任务 MLP（特征拼接）", mmoe_res["models"]["single_mlp"]["test"]),
-        ("固定权重 5 专家网络（无样本门控）", mmoe_res["models"]["fixed_blend_dual_expert"]["test"]),
-        ("**三时间尺度软门控 MMoE（3 种子集成）**", mmoe_res["models"]["soft_gated_mmoe"]["test"]),
+        (f"线性基线（LR / Ridge {n_full}维）", base_abl["baselines"]["linear_full"]["test"]),
+        (f"标准单树 GBDT（{n_full}维，train-only）", base_abl["baselines"]["gbdt_std"]["test"]),
+        (f"深度多树集成 GBDT（{n_full}维，因果重训≤11/02）", base_abl["baselines"]["gbdt_full"]["test"]),
+        (f"单塔多任务 MLP（{n_full}维特征拼接）", mmoe_res["models"]["single_mlp"]["test"]),
+        ("固定权重 5 专家网络（含 GRU-Attn，无样本门控）", mmoe_res["models"]["fixed_blend_dual_expert"]["test"]),
+        ("**GRU-Attn 软门控 MMoE（3 种子因果重训集成）**", mmoe_res["models"]["soft_gated_mmoe"]["test"]),
     ]
     if "hybrid_gbdt_mmoe" in mmoe_res["models"]:
-        rows_m.append(("**GBDT + 三尺度 MMoE 互补融合**", mmoe_res["models"]["hybrid_gbdt_mmoe"]["test"]))
+        rows_m.append(("**深度 GBDT + GRU-Attn MMoE 互补融合**", mmoe_res["models"]["hybrid_gbdt_mmoe"]["test"]))
 
     for name, m in rows_m:
         lines.append(
@@ -636,7 +739,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, sem_gap: dict, base_abl: 
     lines.append("")
     lines.append("---")
     lines.append("")
-    lines.append("## 三、跨场景语义鸿沟专项实证与 11 组系统特征消融")
+    lines.append("## 三、跨场景语义鸿沟专项实证与 12 组系统特征消融")
     lines.append("")
     lines.append(f"### 1. GPU 中文句向量（`{sem_gap['model']}`）纯语义匹配排序力（零表格特征，n={sem_gap['test_n_with_text']:,}）")
     lines.append("")
@@ -646,7 +749,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, sem_gap: dict, base_abl: 
         d = sem_gap["metrics"][k]
         lines.append(f"| {d['label']} | **{d['engage_within_user_auc']:.4f}** ({d['engage_users']}u) | **{d['deep10_within_user_auc']:.4f}** ({d['deep10_users']}u) |")
     lines.append("")
-    lines.append("### 2. GBDT 11 组特征消融表（11 月测试集）")
+    lines.append("### 2. GBDT 12 组特征消融表（11 月测试集）")
     lines.append("")
     lines.append("| 消融组 | 特征数 | 显式互动 Global AUC | 显式互动 Within-User AUC | 显式互动 PR-AUC | 深度观看 Within-User AUC | 连续时长 NMAE (↓) |")
     lines.append("|---|---:|---:|---:|---:|---:|---:|")
@@ -704,6 +807,53 @@ def write_markdown_report(audit: dict, ts_audit: dict, sem_gap: dict, base_abl: 
     lines.append("")
     lines.append("关联高清图：`fig07_cold_start_transfer_curve.png`。")
     lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append("## 六、层级 1 & 层级 2 专项：全场景时序规律、统一实时顺序与局部切片验证")
+    lines.append("")
+    lines.append("### 1. 全场景瞬时顺序效应（全量 200 人，91 天）")
+    lines.append("")
+    ps = dyn["post_cross_scene_30m_video_behavior"]
+    lines.append("| 刷视频前的跨场景实时上下文（30 分钟窗） | 视频样本数 | 显式互动率 | 深度观看率 ≥10s |")
+    lines.append("|---|---:|---:|---:|")
+    for k, lbl in [("normal", "平时纯刷视频（>30 分钟无非视频行为）"), ("after_mall", "刚逛商城后 ≤30 分钟内"), ("after_cs", "刚找客服后 ≤30 分钟内"), ("after_search", "刚搜索后 ≤30 分钟内")]:
+        d = ps[k]
+        lines.append(f"| {lbl} | {d['n']:,} | **{d['engage_rate']*100:.2f}%** | **{d['deep10_rate']*100:.2f}%** |")
+    lines.append("")
+    if "post_cross_slice_comparison" in base_abl:
+        n_no_rtx = base_abl["feature_counts"]["no_rt_cross_seq"]
+        lines.append(f"### 2. 跨场景局部切片 A/B 对比（去除跨场景实时顺序 {n_no_rtx} 维 vs 全场景统一实时序列 {n_full} 维）")
+        lines.append("")
+        lines.append("| 测试切片（11 月测试集） | 样本数 | 互动 AUC (旧→新) | 互动 PR-AUC (旧→新) | 深看 AUC (旧→新) | 连续时长 NMAE (旧→新) |")
+        lines.append("|---|---:|---:|---:|---:|---:|")
+        for sk, item in base_abl["post_cross_slice_comparison"].items():
+            o, nw = item["old_184f"], item["new_212f"]
+            lines.append(
+                f"| {item['label']} | {item['n']:,} | {o['eng_global_auc']:.4f} → **{nw['eng_global_auc']:.4f}** | "
+                f"{o['eng_pr_auc']:.4f} → **{nw['eng_pr_auc']:.4f}** | {o['deep_global_auc']:.4f} → **{nw['deep_global_auc']:.4f}** | "
+                f"{o['rel_nmae']:.4f} → **{nw['rel_nmae']:.4f}** |"
+            )
+        lines.append("")
+    if "timing_order_sensitivity" in base_abl:
+        lines.append("### 3. 换时间 / 换先后顺序的反事实预测敏感度实测（5,000 条真实测试样本）")
+        lines.append("")
+        lines.append("| 反事实时间/顺序扰动 | 互动概率均值变动 (ΔEng) | 互动概率 90 分位绝对变动 | 深看概率均值变动 (ΔDeep) | 深看概率 90 分位绝对变动 |")
+        lines.append("|---|---:|---:|---:|---:|")
+        s_map = [
+            ("just_searched_vs_long_ago", "刚搜索完（0步前） vs 很久未搜"),
+            ("just_mall_vs_long_ago", "刚逛完商城（0步前） vs 很久未逛"),
+            ("search_before_mall_vs_mall_before_search", "先搜后逛商城 vs 先逛商城后搜索"),
+        ]
+        for sk, slbl in s_map:
+            if sk in base_abl["timing_order_sensitivity"]:
+                sv = base_abl["timing_order_sensitivity"][sk]
+                lines.append(
+                    f"| {slbl} | {sv['mean_signed_diff_eng']*100:+.2f}% | {sv['p90_abs_diff_eng']*100:.2f}% | "
+                    f"{sv['mean_signed_diff_deep']*100:+.2f}% | {sv['p90_abs_diff_deep']*100:.2f}% |"
+                )
+        lines.append("")
+    lines.append("关联高清图：`fig09_cross_scene_dynamics.png`。")
+    lines.append("")
 
     rep_path = BASE_DIR / "experiment_report.md"
     rep_path.write_text("\n".join(lines), encoding="utf-8")
@@ -713,6 +863,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, sem_gap: dict, base_abl: 
 def main():
     audit = load_json("audit_summary.json")
     ts_audit = load_json("timestamp_leakage_audit.json")
+    dyn = load_json("cross_scene_dynamics.json")
     sem_gap = load_json("semantic_gap_audit.json")
     base_abl = load_json("baselines_and_ablation.json")
     mmoe_res = load_json("mmoe_results.json")
@@ -720,14 +871,15 @@ def main():
     cs_res = load_json("cold_start_transfer.json")
     cases = load_json("case_studies.json") if (OUT_RES / "case_studies.json").exists() else []
 
-    make_fig00_architecture()
+    make_fig00_architecture(base_abl, mmoe_res)
     make_fig04_semantic_and_ablation(sem_gap, base_abl)
     make_fig05_model_comparison(base_abl, mmoe_res)
     make_fig06_gate_interpretability(gate_res)
     make_fig07_cold_start(cs_res, base_abl)
     make_fig08_business_lift(mmoe_res)
-    write_markdown_report(audit, ts_audit, sem_gap, base_abl, mmoe_res, gate_res, cs_res, cases)
-    print(f"[07] Saved fig00, fig04–fig08 to {OUT_FIG} and experiment_report.md cleanly!")
+    make_fig09_cross_scene_dynamics(dyn, base_abl)
+    write_markdown_report(audit, ts_audit, dyn, sem_gap, base_abl, mmoe_res, gate_res, cs_res, cases)
+    print(f"[07] Saved fig00, fig04–fig09 to {OUT_FIG} and experiment_report.md cleanly!")
 
 
 if __name__ == "__main__":

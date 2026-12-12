@@ -1,14 +1,18 @@
 """
-模块 2：全量零泄露历史特征提取与黄金规模建模数据集构建
--------------------------------------------------------
-策略：
-  1. 全量扫描 200 人、212 万条事件，在日粒度构建严格零泄露历史状态（所有特征仅使用 < target_date）。
-  2. 对 2025-09-15 ~ 2025-11-30 的视频浏览按单用户等步长抽样（1/8，约 20 万条），保证
-     Train / Val / Test 全部保持真实自然正负样本分布，PR-AUC、NMAE 与校准度完全无偏。
-  3. 同步导出：
-     - outputs/data/dataset_tabular.parquet     (约 20 万行建模样本 + 多任务标签 + 全套分组特征)
-     - outputs/data/unique_texts.parquet        (去重文本词典，供步骤 3 GPU 编码)
-     - outputs/data/daily_text_events.parquet   (用户逐日高互动/深看/跨场景文本 ID，供步骤 3 构造严格因果兴趣向量)
+模块 2（终极优化版）：4 倍训练集扩容 + 全量原生负反馈/认证/时长分桶习惯特征提取
+-------------------------------------------------------------------------------
+核心升级：
+  1. 严格公平对比：Val (10/27–11/02) 与 Test (11/03–11/30) 保持完全相同的 stride=8 抽样
+     （完全相同的 18,021 验证样本与 86,915 终考样本）；Train (9/15–10/26) 扩容 4 倍
+     （stride=2，约 41.5 万条真实训练样本，正例数翻 4 倍至 ~1.4 万条）。
+  2. 补齐此前未利用的高覆盖原生上下文信号（全部曝光前可用）：
+     - reduce_similar_cnt（61.4% 非零，全站负向减少推荐率）
+     - report_cnt（14.0% 非零，全站举报率）
+     - download_cnt（36.2% 非零，全站下载率）
+     - share_rate、follow_rate、平台好恶比 neg_pos_ratio
+     - verification_type 创作者认证类型（媒体/公众人物/国家机构/其他）
+  3. 针对 NMAE 新增严格因果（< target_date）的“按视频时长分桶的用户观看习惯”与
+     “当前视频与用户偏好时长的偏差”，直击相对观看时长误差。
 """
 
 import glob
@@ -16,7 +20,7 @@ import json
 import math
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -28,37 +32,32 @@ OUT_DATA = BASE_DIR / "outputs" / "data"
 
 START_DATE = date(2025, 9, 1)
 EXPLICIT_POS_ACTS = {"like", "comment", "share", "follow", "collect", "download"}
-SAMPLE_STRIDE = 8  # ~205k samples across days 14..90 (natural class balance preserved)
-MAX_DEEP_TEXTS_PER_DAY = 12  # cap deep-watch history texts per user-day for speed
+TRAIN_STRIDE = 2   # 4x more real training data (~415k train rows)
+EVAL_STRIDE = 8    # Exact same val (18,021) & test (86,915) rows for 100% fair comparison!
+MAX_DEEP_TEXTS_PER_DAY = 12
 
-# Global smoothing priors for Bayesian rate smoothing (computed from 91d overview)
 PRIOR_ENG = 0.039
 PRIOR_LIKE = 0.029
 PRIOR_DEEP = 0.441
 PRIOR_COMP = 0.248
 PRIOR_REL = 0.45
 PRIOR_DIS = 0.003
-PRIOR_M = 15.0  # smoothing pseudo-count
+PRIOR_M = 15.0
 
 
 def clean_text(s: str, max_len: int = 160) -> str:
     if not s or not isinstance(s, str):
         return ""
-    s = " ".join(s.split())
-    return s[:max_len]
+    return " ".join(s.split())[:max_len]
 
 
 def build_video_text(ctx: dict) -> str:
     parts = []
-    cap = ctx.get("caption")
-    ocr = ctx.get("ocr")
-    asr = ctx.get("asr")
-    if cap and isinstance(cap, str):
-        parts.append(cap.strip())
-    if ocr and isinstance(ocr, str):
-        parts.append(ocr.strip()[:80])
-    if asr and isinstance(asr, str):
-        parts.append(asr.strip()[:80])
+    for k, lim in (("caption", None), ("ocr", 80), ("asr", 80)):
+        v = ctx.get(k)
+        if v and isinstance(v, str):
+            s = v.strip()
+            parts.append(s[:lim] if lim else s)
     return clean_text(" ".join(parts), max_len=180)
 
 
@@ -90,15 +89,14 @@ def process_single_user(path_str: str) -> dict:
     uid = next(iter(data))
     hist = data[uid].get("action_history", [])
 
-    # 1. First pass: aggregate daily full-volume stats (91 days, idx 0..90)
-    # daily_vid[d] = [cnt, dur_sum, eng, like, deep10, comp, dur_valid_cnt, rel_ratio_sum, dislike]
-    daily_vid = np.zeros((91, 9), dtype=np.float64)
-    # daily_cross[d] = [search_cnt, search_click, mall_cnt, mall_nonord, mall_pay, ad_cnt, ad_conv, cs_cnt]
+    # daily_vid[d]:
+    # 0:cnt, 1:pd_sum, 2:eng, 3:like, 4:deep10, 5:comp, 6:dur_valid_cnt, 7:rel_sum, 8:dislike,
+    # 9:log_dur_sum, 10:rel_s_sum (<=30s), 11:rel_s_cnt, 12:rel_m_sum (30-90s), 13:rel_m_cnt,
+    # 14:rel_l_sum (>90s), 15:rel_l_cnt
+    daily_vid = np.zeros((91, 16), dtype=np.float64)
+    # daily_cross[d]: [search_cnt, search_click, mall_cnt, mall_nonord, mall_pay, ad_cnt, ad_conv, cs_cnt]
     daily_cross = np.zeros((91, 8), dtype=np.float64)
-
-    # Collect text events per (day, kind) for causal user semantic centers
-    # kind: 0 = engaged video, 1 = deep-watch video (capped), 2 = cross-scene (search/mall)
-    daily_texts = defaultdict(list)  # (day, kind) -> list[str]
+    daily_texts = defaultdict(list)
 
     sampled_videos = []
     vid_seq_after_warmup = 0
@@ -153,9 +151,15 @@ def process_single_user(path_str: str) -> dict:
             if has_dur:
                 daily_vid[di, 6] += 1.0
                 daily_vid[di, 7] += rel_ratio
+                daily_vid[di, 9] += math.log1p(dur_f)
+                if dur_f <= 30.0:
+                    daily_vid[di, 10] += rel_ratio; daily_vid[di, 11] += 1.0
+                elif dur_f <= 90.0:
+                    daily_vid[di, 12] += rel_ratio; daily_vid[di, 13] += 1.0
+                else:
+                    daily_vid[di, 14] += rel_ratio; daily_vid[di, 15] += 1.0
             daily_vid[di, 8] += has_dis
 
-            # Store historical interest texts
             vtxt = None
             if has_eng:
                 vtxt = build_video_text(ctx)
@@ -166,15 +170,17 @@ def process_single_user(path_str: str) -> dict:
                 if vtxt:
                     daily_texts[(di, 1)].append(vtxt)
 
-            # Sample modeling targets (days 14..90 = Sep 15 .. Nov 30)
             if di >= 14:
-                if vid_seq_after_warmup % SAMPLE_STRIDE == 0:
+                split_name = "train" if di <= 55 else ("val" if di <= 62 else "test")
+                stride = TRAIN_STRIDE if split_name == "train" else EVAL_STRIDE
+                if vid_seq_after_warmup % stride == 0:
                     if vtxt is None:
                         vtxt = build_video_text(ctx)
                     hr, age_days, has_up = parse_hour_and_age(ts, ctx.get("upload_timestamp"))
                     cap_s = ctx.get("caption") or ""
                     ocr_s = ctx.get("ocr") or ""
                     asr_s = ctx.get("asr") or ""
+
                     pc = float(ctx.get("play_cnt") or 0.0)
                     sc = float(ctx.get("show_cnt") or 0.0)
                     lc = float(ctx.get("like_cnt") or 0.0)
@@ -183,12 +189,16 @@ def process_single_user(path_str: str) -> dict:
                     shc = float(ctx.get("share_cnt") or 0.0)
                     clc = float(ctx.get("collect_cnt") or 0.0)
                     flc = float(ctx.get("follow_cnt") or 0.0)
+                    dlc = float(ctx.get("download_cnt") or 0.0)
+                    rdc = float(ctx.get("reduce_similar_cnt") or 0.0)
+                    rpc = float(ctx.get("report_cnt") or 0.0)
                     fans = float(ctx.get("fans_user_num") or 0.0)
+
                     is_ver = ctx.get("is_verified")
                     ver_num = 1 if is_ver is True else (0 if is_ver is False else -1)
+                    vt = str(ctx.get("verification_type") or "")
                     pt_vid = 1 if ctx.get("photo_type") == "VIDEO" else 0
 
-                    # Duration bin for stratified analysis
                     if not has_dur:
                         dur_bin = 0
                     elif dur_f <= 15:
@@ -206,22 +216,27 @@ def process_single_user(path_str: str) -> dict:
                         "uid": uid,
                         "day_idx": di,
                         "date": dstr,
-                        "split": "train" if di <= 55 else ("val" if di <= 62 else "test"),
+                        "split": split_name,
+                        "vid_seq_idx": vid_seq_after_warmup,
                         # Targets
                         "y_engage": has_eng,
                         "y_like": has_like,
                         "y_deep10": deep10,
                         "y_comp": comp,
-                        "y_rel_ratio": rel_ratio,  # -1 if duration missing
+                        "y_rel_ratio": rel_ratio,
                         "y_log_play_dur": math.log1p(pd_clip),
                         "y_dislike": has_dis,
-                        # Intrinsic pre-exposure features
+                        # Intrinsic pre-exposure features (+ verification_type)
                         "has_meta": 1 if has_dur else 0,
                         "duration": dur_f,
                         "log_duration": math.log1p(dur_f),
                         "duration_bin": dur_bin,
                         "is_video_type": pt_vid,
                         "is_verified": ver_num,
+                        "ver_is_media": 1 if "媒体" in vt else 0,
+                        "ver_is_public_fig": 1 if "公众人物" in vt else 0,
+                        "ver_is_gov": 1 if ("国家" in vt or "公职" in vt) else 0,
+                        "ver_is_other": 1 if (vt and vt != "None" and not any(k in vt for k in ("媒体", "公众", "国家", "公职"))) else 0,
                         "log_fans": math.log1p(max(fans, 0.0)),
                         "has_upload_ts": has_up,
                         "log_video_age": math.log1p(max(age_days, 0.0)) if has_up else -1.0,
@@ -236,7 +251,7 @@ def process_single_user(path_str: str) -> dict:
                         "hour_cos": math.cos(2.0 * math.pi * hr / 24.0),
                         "dow": di % 7,
                         "is_weekend": 1 if (di % 7) >= 5 else 0,
-                        # Platform popularity stats (ablated separately)
+                        # Platform engagement stats (+ negative signals & download/share/follow rates!)
                         "pop_log_show": math.log1p(max(sc, 0.0)),
                         "pop_log_play": math.log1p(max(pc, 0.0)),
                         "pop_log_like": math.log1p(max(lc, 0.0)),
@@ -245,10 +260,19 @@ def process_single_user(path_str: str) -> dict:
                         "pop_log_share": math.log1p(max(shc, 0.0)),
                         "pop_log_collect": math.log1p(max(clc, 0.0)),
                         "pop_log_follow": math.log1p(max(flc, 0.0)),
+                        "pop_log_download": math.log1p(max(dlc, 0.0)),
+                        "pop_log_reduce_sim": math.log1p(max(rdc, 0.0)),
+                        "pop_log_report": math.log1p(max(rpc, 0.0)),
                         "pop_like_rate": lc / (pc + 20.0),
                         "pop_comp_rate": cpc / (pc + 20.0),
                         "pop_comm_rate": cc / (pc + 20.0),
                         "pop_collect_rate": clc / (pc + 20.0),
+                        "pop_share_rate": shc / (pc + 20.0),
+                        "pop_follow_rate": flc / (pc + 20.0),
+                        "pop_download_rate": dlc / (pc + 20.0),
+                        "pop_reduce_rate": rdc / (pc + 20.0),
+                        "pop_report_rate": rpc / (pc + 20.0),
+                        "pop_neg_pos_ratio": (rdc + 5.0 * rpc) / (lc + 10.0),
                         "pop_play_show_rate": pc / (sc + 20.0),
                         "video_text": vtxt,
                     })
@@ -288,7 +312,7 @@ def process_single_user(path_str: str) -> dict:
         elif t == "电商客服对话":
             daily_cross[di, 7] += 1.0
 
-    # 2. Second pass: attach STRICTLY CAUSAL (< day_idx) historical features for each day 14..90
+    # Strictly causal (< day_idx) historical features
     first_active_day = None
     for d in range(91):
         if daily_vid[d, 0] > 0 or daily_cross[d].sum() > 0:
@@ -297,33 +321,28 @@ def process_single_user(path_str: str) -> dict:
 
     day_feat_cache = {}
     for di in range(14, 91):
-        # Helper for window [lo, hi) exclusive of hi (so hi == di means strictly < di)
         def win_vid(lo, hi):
             lo = max(0, lo)
             hi = max(lo, hi)
             sl = daily_vid[lo:hi]
             if len(sl) == 0:
-                return np.zeros(9), 0, 0.0, 0.0
+                return np.zeros(16), 0, 0.0, 0.0
             tot = sl.sum(axis=0)
             act_d = int((sl[:, 0] > 0).sum())
-            # daily engagement/deep std across active days
             mask = sl[:, 0] >= 5
             if mask.sum() >= 2:
                 er_std = float(np.std(sl[mask, 2] / sl[mask, 0]))
                 dr_std = float(np.std(sl[mask, 4] / sl[mask, 0]))
             else:
-                er_std = 0.0
-                dr_std = 0.0
+                er_std = dr_std = 0.0
             return tot, act_d, er_std, dr_std
 
         def smooth(num, den, prior, m=PRIOR_M):
             return (num + m * prior) / (den + m)
 
-        # Short window: [di-3, di) -> 3 days
         sh_v, sh_ad, _, _ = win_vid(di - 3, di)
-        # Long window: [di-28, di-3) -> 25 days (non-overlapping with short!)
         lg_v, lg_ad, lg_er_std, lg_dr_std = win_vid(di - 28, di - 3)
-        # Extra windows for cold-start curve: 1d [di-1, di) and 7d [di-7, di)
+        all28_v = sh_v + lg_v
         d1_v, d1_ad, _, _ = win_vid(di - 1, di)
         d7_v, d7_ad, _, _ = win_vid(di - 7, di)
 
@@ -343,6 +362,12 @@ def process_single_user(path_str: str) -> dict:
         lg_dis_r = smooth(lg_v[8], lg_v[0], PRIOR_DIS)
         lg_dur_m = math.log1p(lg_v[1] / lg_v[0]) if lg_v[0] > 0 else math.log1p(12.0)
 
+        # Duration-conditioned user watch ratios over past 28d (strictly < di!)
+        u_rel_s = smooth(all28_v[10], all28_v[11], 0.36, m=8.0)
+        u_rel_m = smooth(all28_v[12], all28_v[13], 0.21, m=8.0)
+        u_rel_l = smooth(all28_v[14], all28_v[15], 0.12, m=8.0)
+        u_pref_log_dur = (all28_v[9] + 5.0 * 3.5) / (all28_v[6] + 5.0)
+
         d1_eng_r = smooth(d1_v[2], d1_v[0], PRIOR_ENG)
         d1_deep_r = smooth(d1_v[4], d1_v[0], PRIOR_DEEP)
         d1_rel_m = smooth(d1_v[7], d1_v[6], PRIOR_REL)
@@ -351,15 +376,12 @@ def process_single_user(path_str: str) -> dict:
         d7_deep_r = smooth(d7_v[4], d7_v[0], PRIOR_DEEP)
         d7_rel_m = smooth(d7_v[7], d7_v[6], PRIOR_REL)
 
-        # Cross-scene windows (strictly < di)
         sh_c = daily_cross[max(0, di - 3):di].sum(axis=0)
         lg_c = daily_cross[max(0, di - 28):max(0, di - 3)].sum(axis=0)
         tot_c28 = sh_c + lg_c
         tot_v28 = sh_v[0] + lg_v[0]
 
-        # Recency of search & mall in past 28d (strictly < di)
-        rec_search = 29
-        rec_mall = 29
+        rec_search = rec_mall = 29
         for k in range(1, min(di, 28) + 1):
             if rec_search == 29 and daily_cross[di - k, 0] > 0:
                 rec_search = k
@@ -374,7 +396,6 @@ def process_single_user(path_str: str) -> dict:
         lg_cnt_scaled = math.log1p(lg_v[0] * 3.0 / 25.0)
 
         day_feat_cache[di] = {
-            # Short-term (3d)
             "sh_has_hist": 1 if sh_v[0] > 0 else 0,
             "sh_active_days": sh_ad,
             "sh_vid_cnt": sh_cnt_l,
@@ -385,7 +406,6 @@ def process_single_user(path_str: str) -> dict:
             "sh_vid_comp_rate": sh_comp_r,
             "sh_vid_rel_mean": sh_rel_m,
             "sh_vid_dis_rate": sh_dis_r,
-            # Long-term (25d, non-overlapping)
             "lg_has_hist": 1 if lg_v[0] > 0 else 0,
             "lg_active_days": lg_ad,
             "lg_vid_cnt": lg_cnt_l,
@@ -398,7 +418,10 @@ def process_single_user(path_str: str) -> dict:
             "lg_vid_dis_rate": lg_dis_r,
             "lg_eng_rate_std": lg_er_std,
             "lg_deep_rate_std": lg_dr_std,
-            # Extra cold-start windows (1d & 7d)
+            "lg_u_rel_short_dur": u_rel_s,
+            "lg_u_rel_med_dur": u_rel_m,
+            "lg_u_rel_long_dur": u_rel_l,
+            "lg_u_pref_log_dur": u_pref_log_dur,
             "d1_vid_cnt": math.log1p(d1_v[0]),
             "d1_vid_eng_rate": d1_eng_r,
             "d1_vid_deep10_rate": d1_deep_r,
@@ -408,14 +431,12 @@ def process_single_user(path_str: str) -> dict:
             "d7_vid_eng_rate": d7_eng_r,
             "d7_vid_deep10_rate": d7_deep_r,
             "d7_vid_rel_mean": d7_rel_m,
-            # Gate context / short-vs-long drift
             "gate_hist_span": hist_span / 28.0,
             "gate_drift_eng": sh_eng_r - lg_eng_r,
             "gate_drift_deep": sh_deep_r - lg_deep_r,
             "gate_drift_rel": sh_rel_m - lg_rel_m,
             "gate_drift_vol": sh_cnt_l - lg_cnt_scaled,
             "gate_ratio_days": sh_ad / (lg_ad + 1.0),
-            # Cross-scene stable features (Search, Mall, Ad, CS)
             "cross_sh_search": math.log1p(sh_c[0]),
             "cross_lg_search": math.log1p(lg_c[0]),
             "cross_search_click_rate": (tot_c28[1] + 2.0 * 0.39) / (tot_c28[0] + 2.0),
@@ -433,33 +454,36 @@ def process_single_user(path_str: str) -> dict:
             "cross_rec_mall": rec_mall / 29.0,
         }
 
-    # Merge day features into each sampled video row
     for row in sampled_videos:
-        row.update(day_feat_cache[row["day_idx"]])
+        df_d = day_feat_cache[row["day_idx"]]
+        row.update(df_d)
+        dur_f = row["duration"]
+        if row["has_meta"] == 0:
+            row["lg_u_rel_matched_dur"] = df_d["lg_vid_rel_mean"]
+            row["lg_dur_dev_from_pref"] = 0.0
+        else:
+            row["lg_u_rel_matched_dur"] = (
+                df_d["lg_u_rel_short_dur"] if dur_f <= 30.0
+                else (df_d["lg_u_rel_med_dur"] if dur_f <= 90.0 else df_d["lg_u_rel_long_dur"])
+            )
+            row["lg_dur_dev_from_pref"] = row["log_duration"] - df_d["lg_u_pref_log_dur"]
 
-    # Convert daily_texts to lightweight tuples
     dt_records = []
     for (di, kind), tlist in daily_texts.items():
         for txt in tlist:
             dt_records.append((uid, di, kind, txt))
 
-    return {
-        "uid": uid,
-        "sampled_videos": sampled_videos,
-        "daily_text_records": dt_records,
-    }
+    return {"uid": uid, "sampled_videos": sampled_videos, "daily_text_records": dt_records}
 
 
 def main():
     OUT_DATA.mkdir(parents=True, exist_ok=True)
     profiles = pd.read_parquet(OUT_DATA / "user_profiles.parquet")
 
-    # Assign balanced 5-fold user_fold (stratified by vid_cnt rank)
     profiles_sorted = profiles.sort_values("vid_cnt", ascending=False).reset_index(drop=True)
     profiles_sorted["user_fold"] = np.arange(len(profiles_sorted)) % 5
     fold_map = dict(zip(profiles_sorted["uid"], profiles_sorted["user_fold"]))
 
-    # Encode profile features cleanly
     prof_keep = profiles[["uid", "has_profile", "age_group", "gender", "edu", "marital", "has_children"]].copy()
     prof_keep["user_fold"] = prof_keep["uid"].map(fold_map)
     cat_cols = ["age_group", "gender", "edu", "marital", "has_children"]
@@ -467,7 +491,7 @@ def main():
     prof_ohe = prof_ohe.rename(columns={"has_profile": "prof_has_profile"})
 
     files = sorted(glob.glob(str(RAW_DIR / "user_*.json")))
-    print(f"[02] Building zero-leakage dataset from {len(files)} users (stride=1/{SAMPLE_STRIDE})...")
+    print(f"[02] Building 4x-train dataset (train_stride=1/{TRAIN_STRIDE}, val/test_stride=1/{EVAL_STRIDE})...")
     with ProcessPoolExecutor(max_workers=10) as ex:
         results = list(ex.map(process_single_user, files))
 
@@ -480,7 +504,6 @@ def main():
     df = pd.DataFrame(all_rows)
     df = df.merge(prof_ohe, on="uid", how="left")
 
-    # Build deduplicated text dictionary across sampled videos AND historical daily texts
     print(f"[02] Deduplicating texts across {len(df):,} sampled videos and {len(all_dt):,} history text events...")
     text_to_id = {"": 0}
     texts_list = [""]
@@ -496,7 +519,6 @@ def main():
         return tid
 
     df["text_id"] = [get_tid(s) for s in df["video_text"].tolist()]
-    # Keep a small snippet for case studies later, drop full duplicate string to save RAM/disk
     df["video_text_snippet"] = df["video_text"].str.slice(0, 80)
     df = df.drop(columns=["video_text"])
 
@@ -504,7 +526,6 @@ def main():
     dt_df["text_id"] = [get_tid(s) for s in dt_df["text"].tolist()]
     dt_df = dt_df.drop(columns=["text"])
 
-    # Downcast float64 -> float32 for speed & compact storage
     for c in df.select_dtypes(include=["float64"]).columns:
         df[c] = df[c].astype(np.float32)
     for c in df.select_dtypes(include=["int64"]).columns:
@@ -523,7 +544,7 @@ def main():
         print(
             f"     split={sp:5s}: n={len(sub):7,d} ({sub['uid'].nunique():3d}u) | "
             f"engage={sub['y_engage'].mean()*100:.2f}% | deep10={sub['y_deep10'].mean()*100:.2f}% | "
-            f"comp(all)={sub['y_comp'].mean()*100:.2f}% | has_text={(sub['text_id']>0).mean()*100:.1f}%"
+            f"has_text={(sub['text_id']>0).mean()*100:.1f}%"
         )
     print(f"[02] Saved unique_texts.parquet: {len(texts_list):,} unique texts | daily_text_events: {len(dt_df):,} rows")
 
