@@ -1,0 +1,34 @@
+{
+  "model": "BAAI/bge-small-zh-v1.5",
+  "test_n_with_text": 70652,
+  "metrics": {
+    "sem_sim_sh_comb": {
+      "label": "短期综合视频语义 (近3天)",
+      "engage_within_user_auc": 0.5359683515670653,
+      "engage_users": 92,
+      "deep10_within_user_auc": 0.5322644584507114,
+      "deep10_users": 116
+    },
+    "sem_sim_lg_eng": {
+      "label": "长期互动视频语义 (前25天)",
+      "engage_within_user_auc": 0.574261971208378,
+      "engage_users": 92,
+      "deep10_within_user_auc": 0.5113753524302277,
+      "deep10_users": 113
+    },
+    "sem_sim_lg_comb": {
+      "label": "长期综合视频语义 (前25天)",
+      "engage_within_user_auc": 0.5548732552905322,
+      "engage_users": 99,
+      "deep10_within_user_auc": 0.5301823205994974,
+      "deep10_users": 124
+    },
+    "sem_sim_cross": {
+      "label": "跨场景文本语义 (搜索+商城)",
+      "engage_within_user_auc": 0.5425280785257162,
+      "engage_users": 93,
+      "deep10_within_user_auc": 0.4825008586259518,
+      "deep10_users": 113
+    }
+  }
+}

@@ -1,0 +1,460 @@
+{
+  "device": "cuda",
+  "branch_dims": {
+    "all": 184,
+    "c": 65,
+    "rt": 35,
+    "s": 16,
+    "l": 18,
+    "cr": 17,
+    "p": 21,
+    "g": 27
+  },
+  "models": {
+    "single_mlp": {
+      "label": "单塔多任务 MLP（184 维特征直接拼接）",
+      "best_epoch": 12,
+      "val": {
+        "n_samples": 18021,
+        "eng_global_auc": 0.9106279648641166,
+        "eng_pr_auc": 0.5205813924726532,
+        "eng_within_user_auc": 0.6878287171111271,
+        "eng_within_users": 70,
+        "eng_brier": 0.03439120201731637,
+        "deep_global_auc": 0.7830078272945336,
+        "deep_pr_auc": 0.7263788251941831,
+        "deep_within_user_auc": 0.7250286237599957,
+        "deep_within_users": 93,
+        "deep_brier": 0.18785240267853084,
+        "deep_acc_05": 0.709006159480606,
+        "rel_nmae": 0.14513538624529268,
+        "rel_spearman": 0.63900133201691,
+        "rel_within_user_spearman": 0.5785876495162917,
+        "rel_within_users": 88
+      },
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9111443456804434,
+        "eng_pr_auc": 0.4650141731945695,
+        "eng_within_user_auc": 0.7485482782784487,
+        "eng_within_users": 99,
+        "eng_brier": 0.029236040236107808,
+        "deep_global_auc": 0.7932365702313895,
+        "deep_pr_auc": 0.7430556167841881,
+        "deep_within_user_auc": 0.7143027198215521,
+        "deep_within_users": 123,
+        "deep_brier": 0.183734693820267,
+        "deep_acc_05": 0.7201978944946211,
+        "rel_nmae": 0.14077453974567036,
+        "rel_spearman": 0.6636417597973493,
+        "rel_within_user_spearman": 0.5577578844986358,
+        "rel_within_users": 118
+      }
+    },
+    "fixed_blend_dual_expert": {
+      "label": "固定权重 5 专家网络（无样本级门控）",
+      "best_epoch": 4,
+      "val": {
+        "n_samples": 18021,
+        "eng_global_auc": 0.9125402085390102,
+        "eng_pr_auc": 0.5145427661567137,
+        "eng_within_user_auc": 0.687171602302892,
+        "eng_within_users": 70,
+        "eng_brier": 0.03444319341640756,
+        "deep_global_auc": 0.7852418124024244,
+        "deep_pr_auc": 0.7249841465943013,
+        "deep_within_user_auc": 0.7334079182834536,
+        "deep_within_users": 93,
+        "deep_brier": 0.18709855828070246,
+        "deep_acc_05": 0.7157205482492648,
+        "rel_nmae": 0.14775824803758852,
+        "rel_spearman": 0.6463478378946363,
+        "rel_within_user_spearman": 0.5846164488658047,
+        "rel_within_users": 88
+      },
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9128708533954898,
+        "eng_pr_auc": 0.47820821509852207,
+        "eng_within_user_auc": 0.7615185898723484,
+        "eng_within_users": 99,
+        "eng_brier": 0.028643095416449587,
+        "deep_global_auc": 0.7820829949274538,
+        "deep_pr_auc": 0.7258905122537507,
+        "deep_within_user_auc": 0.7136827682591894,
+        "deep_within_users": 123,
+        "deep_brier": 0.1884849161788063,
+        "deep_acc_05": 0.7068170051199447,
+        "rel_nmae": 0.14786925179454896,
+        "rel_spearman": 0.6588975096744546,
+        "rel_within_user_spearman": 0.562415986087146,
+        "rel_within_users": 118
+      }
+    },
+    "soft_gated_mmoe_single_mean": {
+      "label": "三时间尺度软门控 MMoE（3 种子均值）",
+      "seed_stats": {
+        "eng_global_auc": {
+          "mean": 0.9112589040093951,
+          "std": 0.0016725996098381733
+        },
+        "eng_pr_auc": {
+          "mean": 0.4762302235366997,
+          "std": 0.009158490498523502
+        },
+        "eng_within_user_auc": {
+          "mean": 0.7477204911515422,
+          "std": 0.007775419394733673
+        },
+        "deep_global_auc": {
+          "mean": 0.7965779929918275,
+          "std": 0.0022502309754157427
+        },
+        "deep_within_user_auc": {
+          "mean": 0.7159379261764292,
+          "std": 0.0014488075137038192
+        },
+        "deep_acc_05": {
+          "mean": 0.72020556482387,
+          "std": 0.002448163151737128
+        },
+        "rel_nmae": {
+          "mean": 0.1441907588364458,
+          "std": 0.0008420890418617108
+        },
+        "rel_spearman": {
+          "mean": 0.666537988358724,
+          "std": 0.002967425577753922
+        }
+      },
+      "seeds": [
+        {
+          "seed": 42,
+          "best_epoch": 7,
+          "val": {
+            "n_samples": 18021,
+            "eng_global_auc": 0.9139673613348593,
+            "eng_pr_auc": 0.5122629360434073,
+            "eng_within_user_auc": 0.6743035451039758,
+            "eng_within_users": 70,
+            "eng_brier": 0.036411702908531796,
+            "deep_global_auc": 0.7858650460425414,
+            "deep_pr_auc": 0.7316062584358232,
+            "deep_within_user_auc": 0.7239466967518626,
+            "deep_within_users": 93,
+            "deep_brier": 0.18728086139493744,
+            "deep_acc_05": 0.7153876033516453,
+            "rel_nmae": 0.14673151580286248,
+            "rel_spearman": 0.6412381060582576,
+            "rel_within_user_spearman": 0.5752618666949876,
+            "rel_within_users": 88
+          },
+          "test": {
+            "n_samples": 86915,
+            "eng_global_auc": 0.9134237334448396,
+            "eng_pr_auc": 0.4674482319160912,
+            "eng_within_user_auc": 0.7548322226082567,
+            "eng_within_users": 99,
+            "eng_brier": 0.02966130777364867,
+            "deep_global_auc": 0.7964646695844225,
+            "deep_pr_auc": 0.7550106889318746,
+            "deep_within_user_auc": 0.7167546668442434,
+            "deep_within_users": 123,
+            "deep_brier": 0.18282191194465536,
+            "deep_acc_05": 0.7198872461600414,
+            "rel_nmae": 0.1431469917648534,
+            "rel_spearman": 0.666633748372364,
+            "rel_within_user_spearman": 0.5601888188699147,
+            "rel_within_users": 118
+          }
+        },
+        {
+          "seed": 1024,
+          "best_epoch": 5,
+          "val": {
+            "n_samples": 18021,
+            "eng_global_auc": 0.9176693557590064,
+            "eng_pr_auc": 0.5262235610246537,
+            "eng_within_user_auc": 0.6903160795679603,
+            "eng_within_users": 70,
+            "eng_brier": 0.0344055994160152,
+            "deep_global_auc": 0.7860727030915439,
+            "deep_pr_auc": 0.730558382303566,
+            "deep_within_user_auc": 0.7303798568474934,
+            "deep_within_users": 93,
+            "deep_brier": 0.18706696582032026,
+            "deep_acc_05": 0.7143332778425171,
+            "rel_nmae": 0.14653169935702967,
+            "rel_spearman": 0.6448030473568644,
+            "rel_within_user_spearman": 0.5836587184965674,
+            "rel_within_users": 88
+          },
+          "test": {
+            "n_samples": 86915,
+            "eng_global_auc": 0.9110020311251505,
+            "eng_pr_auc": 0.48886587759941136,
+            "eng_within_user_auc": 0.7514277636506788,
+            "eng_within_users": 99,
+            "eng_brier": 0.028359553324066894,
+            "deep_global_auc": 0.7938804438252296,
+            "deep_pr_auc": 0.7485009679040415,
+            "deep_within_user_auc": 0.7171569051685122,
+            "deep_within_users": 123,
+            "deep_brier": 0.18366835392565006,
+            "deep_acc_05": 0.7173790484956567,
+            "rel_nmae": 0.14520921427723657,
+            "rel_spearman": 0.6628567153984647,
+            "rel_within_user_spearman": 0.5623793200960322,
+            "rel_within_users": 118
+          }
+        },
+        {
+          "seed": 2026,
+          "best_epoch": 5,
+          "val": {
+            "n_samples": 18021,
+            "eng_global_auc": 0.9143738552107168,
+            "eng_pr_auc": 0.5089350979929048,
+            "eng_within_user_auc": 0.6813231029606464,
+            "eng_within_users": 70,
+            "eng_brier": 0.03507471291992126,
+            "deep_global_auc": 0.7859991737716885,
+            "deep_pr_auc": 0.7357870634485856,
+            "deep_within_user_auc": 0.7255274017920843,
+            "deep_within_users": 93,
+            "deep_brier": 0.18645122390012636,
+            "deep_acc_05": 0.7139448421286277,
+            "rel_nmae": 0.1466214000702504,
+            "rel_spearman": 0.6452463215255595,
+            "rel_within_user_spearman": 0.5820489741067413,
+            "rel_within_users": 88
+          },
+          "test": {
+            "n_samples": 86915,
+            "eng_global_auc": 0.9093509474581956,
+            "eng_pr_auc": 0.4723765610945966,
+            "eng_within_user_auc": 0.7369014871956909,
+            "eng_within_users": 99,
+            "eng_brier": 0.029058728028411394,
+            "deep_global_auc": 0.7993888655658306,
+            "deep_pr_auc": 0.7574728397768822,
+            "deep_within_user_auc": 0.7139022065165318,
+            "deep_within_users": 123,
+            "deep_brier": 0.18093440480650128,
+            "deep_acc_05": 0.7233503998159121,
+            "rel_nmae": 0.14421607046724735,
+            "rel_spearman": 0.6701235013053435,
+            "rel_within_user_spearman": 0.5688448752359323,
+            "rel_within_users": 118
+          }
+        }
+      ]
+    },
+    "soft_gated_mmoe": {
+      "label": "三时间尺度软门控 MMoE（3 种子集成）",
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9151602088258308,
+        "eng_pr_auc": 0.4881490738600708,
+        "eng_within_user_auc": 0.7624483653399566,
+        "eng_within_users": 99,
+        "eng_brier": 0.028243617124970873,
+        "deep_global_auc": 0.8002715491776984,
+        "deep_pr_auc": 0.7578158513267217,
+        "deep_within_user_auc": 0.7195266071612474,
+        "deep_within_users": 123,
+        "deep_brier": 0.18053279818921242,
+        "deep_acc_05": 0.7236265316688719,
+        "rel_nmae": 0.14291125523600592,
+        "rel_spearman": 0.6728426848740238,
+        "rel_within_user_spearman": 0.5713289322559689,
+        "rel_within_users": 118
+      }
+    },
+    "hybrid_gbdt_mmoe": {
+      "label": "GBDT + 三时间尺度 MMoE 互补融合",
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9210408899524304,
+        "eng_pr_auc": 0.497557829000692,
+        "eng_within_user_auc": 0.7637606326832189,
+        "eng_within_users": 99,
+        "eng_brier": 0.02790577316355103,
+        "deep_global_auc": 0.8034814027864404,
+        "deep_pr_auc": 0.7625992453244768,
+        "deep_within_user_auc": 0.726043124552068,
+        "deep_within_users": 123,
+        "deep_brier": 0.17916427896044207,
+        "deep_acc_05": 0.72611171834551,
+        "rel_nmae": 0.14200100390680623,
+        "rel_spearman": 0.6782672662733489,
+        "rel_within_user_spearman": 0.5769354901767342,
+        "rel_within_users": 118
+      }
+    }
+  },
+  "business_lift": {
+    "soft_gated_mmoe": {
+      "engage_base_rate": 0.04170741529080136,
+      "engage_topk": {
+        "top_1pct": {
+          "k": 869,
+          "hit_rate": 0.7640966628308401,
+          "lift": 18.32040315860482,
+          "recall": 0.18317241379310345
+        },
+        "top_5pct": {
+          "k": 4345,
+          "hit_rate": 0.44971231300345227,
+          "lift": 10.78255053370898,
+          "recall": 0.5390344827586206
+        },
+        "top_10pct": {
+          "k": 8691,
+          "hit_rate": 0.2952479576573467,
+          "lift": 7.079027928217458,
+          "recall": 0.7078620689655173
+        },
+        "top_20pct": {
+          "k": 17383,
+          "hit_rate": 0.17609158373123165,
+          "lift": 4.2220689655172405,
+          "recall": 0.8444137931034483
+        },
+        "top_30pct": {
+          "k": 26074,
+          "hit_rate": 0.12583416430160313,
+          "lift": 3.017069349041058,
+          "recall": 0.9051034482758621
+        },
+        "top_50pct": {
+          "k": 43457,
+          "hit_rate": 0.08074648503118025,
+          "lift": 1.9360222748924223,
+          "recall": 0.968
+        }
+      },
+      "engage_bottom_50pct_hit_rate": 0.0026692438676423212,
+      "engage_within_user_top20_rate": 0.19323289320398535,
+      "engage_within_user_bot20_rate": 0.01663466316622861,
+      "engage_within_user_ratio": 11.616279288196422,
+      "deep_base_rate": 0.44156934936432146,
+      "deep_top10_rate": 0.8897710274997124,
+      "deep_top20_rate": 0.814819076108842,
+      "deep_bot20_rate": 0.09676120347465915,
+      "deep_top_bot_ratio": 8.420927467300832,
+      "deep_accuracy_05": 0.7236265316688719,
+      "deep_within_user_top20_rate": 0.695532158746916,
+      "deep_within_user_bot20_rate": 0.20078444500583525,
+      "deep_within_user_ratio": 3.4640739163170844
+    },
+    "gbdt_full": {
+      "engage_base_rate": 0.04170741529080136,
+      "engage_topk": {
+        "top_1pct": {
+          "k": 869,
+          "hit_rate": 0.766398158803222,
+          "lift": 18.37558509582953,
+          "recall": 0.18372413793103448
+        },
+        "top_5pct": {
+          "k": 4345,
+          "hit_rate": 0.4345224395857307,
+          "lift": 10.418349748025872,
+          "recall": 0.5208275862068965
+        },
+        "top_10pct": {
+          "k": 8691,
+          "hit_rate": 0.29559314233114714,
+          "lift": 7.087304266403215,
+          "recall": 0.7086896551724138
+        },
+        "top_20pct": {
+          "k": 17383,
+          "hit_rate": 0.17833515503652994,
+          "lift": 4.275862068965517,
+          "recall": 0.8551724137931035
+        },
+        "top_30pct": {
+          "k": 26074,
+          "hit_rate": 0.12721485004218763,
+          "lift": 3.050173432114962,
+          "recall": 0.9150344827586206
+        },
+        "top_50pct": {
+          "k": 43457,
+          "hit_rate": 0.08083853004119014,
+          "lift": 1.9382291968358734,
+          "recall": 0.969103448275862
+        }
+      },
+      "engage_bottom_50pct_hit_rate": 0.002577200975654655,
+      "engage_within_user_top20_rate": 0.19225842892365458,
+      "engage_within_user_bot20_rate": 0.01479562292982232,
+      "engage_within_user_ratio": 12.99427741809607,
+      "deep_base_rate": 0.44156934936432146,
+      "deep_top10_rate": 0.8885053503624439,
+      "deep_top20_rate": 0.8127480872116436,
+      "deep_bot20_rate": 0.10107576367715584,
+      "deep_top_bot_ratio": 8.040978941377348,
+      "deep_accuracy_05": 0.7215785537594201,
+      "deep_within_user_top20_rate": 0.6962017583858509,
+      "deep_within_user_bot20_rate": 0.1980319452123547,
+      "deep_within_user_ratio": 3.51560329137451
+    },
+    "hybrid_gbdt_mmoe": {
+      "engage_base_rate": 0.04170741529080136,
+      "engage_topk": {
+        "top_1pct": {
+          "k": 869,
+          "hit_rate": 0.7928653624856157,
+          "lift": 19.010177373913734,
+          "recall": 0.19006896551724137
+        },
+        "top_5pct": {
+          "k": 4345,
+          "hit_rate": 0.45132336018411967,
+          "lift": 10.821177889766279,
+          "recall": 0.5409655172413793
+        },
+        "top_10pct": {
+          "k": 8691,
+          "hit_rate": 0.30019560464848694,
+          "lift": 7.197655442213308,
+          "recall": 0.7197241379310345
+        },
+        "top_20pct": {
+          "k": 17383,
+          "hit_rate": 0.17937064948512915,
+          "lift": 4.300689655172413,
+          "recall": 0.8601379310344828
+        },
+        "top_30pct": {
+          "k": 26074,
+          "hit_rate": 0.12744496433228503,
+          "lift": 3.0556907792939456,
+          "recall": 0.9166896551724137
+        },
+        "top_50pct": {
+          "k": 43457,
+          "hit_rate": 0.08099960880870746,
+          "lift": 1.9420913102369128,
+          "recall": 0.9710344827586207
+        }
+      },
+      "engage_bottom_50pct_hit_rate": 0.002416125914676239,
+      "engage_within_user_top20_rate": 0.19578875468833845,
+      "engage_within_user_bot20_rate": 0.015526116039350082,
+      "engage_within_user_ratio": 12.61028541794501,
+      "deep_base_rate": 0.44156934936432146,
+      "deep_top10_rate": 0.8924174433321828,
+      "deep_top20_rate": 0.8178105045159063,
+      "deep_bot20_rate": 0.094345049761261,
+      "deep_top_bot_ratio": 8.668292682926829,
+      "deep_accuracy_05": 0.72611171834551,
+      "deep_within_user_top20_rate": 0.7041909043546589,
+      "deep_within_user_bot20_rate": 0.18851682962782945,
+      "deep_within_user_ratio": 3.7354272599686453
+    }
+  }
+}

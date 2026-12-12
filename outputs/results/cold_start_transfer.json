@@ -1,0 +1,166 @@
+{
+  "protocol": "5-fold unseen-user holdout (train=Sep15-Oct26 80% users, test=Nov3-Nov30 20% unseen users)",
+  "tiers": {
+    "tier0_content_only": {
+      "label": "0 天历史：仅视频内容与多模态文本",
+      "history_days": 0,
+      "n_features": 65,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.7431154478949744,
+        "eng_pr_auc": 0.19593445391763692,
+        "eng_within_user_auc": 0.6724169909642962,
+        "eng_within_users": 99,
+        "eng_brier": 0.036803514690181796,
+        "deep_global_auc": 0.659522534283081,
+        "deep_pr_auc": 0.5689586671714356,
+        "deep_within_user_auc": 0.6635320382164501,
+        "deep_within_users": 123,
+        "deep_brier": 0.22769885915711435,
+        "deep_acc_05": 0.6201806362538111,
+        "rel_nmae": 0.17667796980686246,
+        "rel_spearman": 0.5450073227718111,
+        "rel_within_user_spearman": 0.520222767930042,
+        "rel_within_users": 118
+      }
+    },
+    "tier1_plus_profile": {
+      "label": "0 天历史：视频内容 + 静态用户画像",
+      "history_days": 0,
+      "n_features": 86,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.7110068005017781,
+        "eng_pr_auc": 0.1502877423008171,
+        "eng_within_user_auc": 0.6521524891813769,
+        "eng_within_users": 99,
+        "eng_brier": 0.03906456762386914,
+        "deep_global_auc": 0.6462584515253862,
+        "deep_pr_auc": 0.5480269282479896,
+        "deep_within_user_auc": 0.6618842705689486,
+        "deep_within_users": 123,
+        "deep_brier": 0.23492572651464927,
+        "deep_acc_05": 0.6099522522004257,
+        "rel_nmae": 0.1772023077515535,
+        "rel_spearman": 0.5355120597798261,
+        "rel_within_user_spearman": 0.5175851347309242,
+        "rel_within_users": 118
+      }
+    },
+    "tier1b_rt_session": {
+      "label": "分钟级实时会话：仅前 1–25 条刚看完视频",
+      "history_days": 0.1,
+      "n_features": 121,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9005931730016852,
+        "eng_pr_auc": 0.4063643923238315,
+        "eng_within_user_auc": 0.7292445169575378,
+        "eng_within_users": 99,
+        "eng_brier": 0.03077083625220461,
+        "deep_global_auc": 0.7740863024612216,
+        "deep_pr_auc": 0.7234410840125054,
+        "deep_within_user_auc": 0.7188611198479875,
+        "deep_within_users": 123,
+        "deep_brier": 0.19179267087704224,
+        "deep_acc_05": 0.7028015877581545,
+        "rel_nmae": 0.1502381548613677,
+        "rel_spearman": 0.6545327329141498,
+        "rel_within_user_spearman": 0.5577284210553374,
+        "rel_within_users": 118
+      }
+    },
+    "tier2_1d_hist": {
+      "label": "1 天历史：+ 实时会话与近 1 天行为语义",
+      "history_days": 1,
+      "n_features": 126,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9043237429670324,
+        "eng_pr_auc": 0.4076392505387408,
+        "eng_within_user_auc": 0.7350735907575187,
+        "eng_within_users": 99,
+        "eng_brier": 0.030593617292366888,
+        "deep_global_auc": 0.7764538836613358,
+        "deep_pr_auc": 0.7267634584334625,
+        "deep_within_user_auc": 0.7202155207026852,
+        "deep_within_users": 123,
+        "deep_brier": 0.1908838620384167,
+        "deep_acc_05": 0.7051602140021861,
+        "rel_nmae": 0.150167729678709,
+        "rel_spearman": 0.6571852052470102,
+        "rel_within_user_spearman": 0.5601714707672372,
+        "rel_within_users": 118
+      }
+    },
+    "tier3_3d_hist": {
+      "label": "3 天历史：+ 实时会话与近 3 天短期历史",
+      "history_days": 3,
+      "n_features": 137,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.908468129220298,
+        "eng_pr_auc": 0.4073034992120317,
+        "eng_within_user_auc": 0.7327281078993054,
+        "eng_within_users": 99,
+        "eng_brier": 0.030448802591854347,
+        "deep_global_auc": 0.7780746986907316,
+        "deep_pr_auc": 0.729643541967298,
+        "deep_within_user_auc": 0.719164829158846,
+        "deep_within_users": 123,
+        "deep_brier": 0.19018116966414028,
+        "deep_acc_05": 0.707461312776851,
+        "rel_nmae": 0.14996376572048953,
+        "rel_spearman": 0.6578399197265676,
+        "rel_within_user_spearman": 0.5599052112672925,
+        "rel_within_users": 118
+      }
+    },
+    "tier4_7d_hist": {
+      "label": "7 天历史：+ 实时会话与近 7 天一周历史",
+      "history_days": 7,
+      "n_features": 143,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9097047043773105,
+        "eng_pr_auc": 0.4054376901170603,
+        "eng_within_user_auc": 0.7331626528887385,
+        "eng_within_users": 99,
+        "eng_brier": 0.03052625496078473,
+        "deep_global_auc": 0.7746197768877481,
+        "deep_pr_auc": 0.7242245311134116,
+        "deep_within_user_auc": 0.7198576699266428,
+        "deep_within_users": 123,
+        "deep_brier": 0.19167268949706712,
+        "deep_acc_05": 0.7040786975780935,
+        "rel_nmae": 0.14950760993432866,
+        "rel_spearman": 0.6588944942277626,
+        "rel_within_user_spearman": 0.5610784670339515,
+        "rel_within_users": 118
+      }
+    },
+    "tier5_28d_full": {
+      "label": "28 天完整历史：三时间尺度 + 跨场景全特征",
+      "history_days": 28,
+      "n_features": 184,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9087435673446743,
+        "eng_pr_auc": 0.4070061607875968,
+        "eng_within_user_auc": 0.7508339563565688,
+        "eng_within_users": 99,
+        "eng_brier": 0.030419146324852257,
+        "deep_global_auc": 0.7788024211091005,
+        "deep_pr_auc": 0.7287882459900116,
+        "deep_within_user_auc": 0.7189033210376853,
+        "deep_within_users": 123,
+        "deep_brier": 0.1900554178875553,
+        "deep_acc_05": 0.7086463786458034,
+        "rel_nmae": 0.15112075988896104,
+        "rel_spearman": 0.6558397614901922,
+        "rel_within_user_spearman": 0.5604783310957174,
+        "rel_within_users": 118
+      }
+    }
+  }
+}

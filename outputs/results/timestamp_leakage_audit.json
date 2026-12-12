@@ -1,0 +1,8 @@
+{
+  "in_session_consecutive_video_pairs_le_600s": 1861008,
+  "gap_matches_curr_play_dur_within_2s": 1373488,
+  "gap_matches_curr_play_dur_within_2s_rate": 0.7380344415499557,
+  "gap_matches_curr_play_dur_within_5s": 1494824,
+  "gap_matches_curr_play_dur_within_5s_rate": 0.803233516459897,
+  "conclusion": "视频浏览 timestamp 为播放结束时间戳，curr_ts - prev_ts 构成直接目标泄露，已严格禁用。"
+}

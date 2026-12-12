@@ -1,0 +1,314 @@
+"""
+共享评估工具与统一特征分组定义（三时间尺度升级版）
+--------------------------------------------------
+涵盖：实时会话（分钟级，100%零泄露）× 短期习惯（近 3 天）× 长期人格（前 25 天）
+      × 跨场景行为与语义 × 静态画像 × 多模态内容上下文。
+确保所有基线、消融、三时间尺度 MMoE 与五折冷启动使用完全一致的无泄露口径与多维/业务指标。
+"""
+
+from collections import defaultdict
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+OUT_DATA = BASE_DIR / "outputs" / "data"
+OUT_RES = BASE_DIR / "outputs" / "results"
+OUT_FIG = BASE_DIR / "outputs" / "figures"
+
+INTRINSIC_COLS = [
+    "has_meta", "log_duration", "duration_bin", "is_video_type", "is_verified",
+    "log_fans", "has_upload_ts", "log_video_age", "has_caption", "has_ocr", "has_asr",
+    "log_caption_len", "log_ocr_len", "log_asr_len", "n_hashtags",
+    "hour_sin", "hour_cos", "dow", "is_weekend",
+]
+
+POP_COLS = [
+    "pop_log_show", "pop_log_play", "pop_log_like", "pop_log_comment",
+    "pop_log_comp", "pop_log_share", "pop_log_collect", "pop_log_follow",
+    "pop_like_rate", "pop_comp_rate", "pop_comm_rate", "pop_collect_rate",
+    "pop_play_show_rate",
+]
+
+RT_TAB_COLS = [
+    "rt_has_hist",
+    "rt_prev1_eng", "rt_prev1_like", "rt_prev1_deep10", "rt_prev1_comp",
+    "rt_prev1_log_pd", "rt_prev1_rel_ratio", "rt_prev1_dislike",
+    "rt_r3_eng_rate", "rt_r3_deep10_rate", "rt_r3_comp_rate", "rt_r3_log_pd_mean", "rt_r3_rel_mean",
+    "rt_r10_eng_rate", "rt_r10_like_rate", "rt_r10_deep10_rate", "rt_r10_comp_rate",
+    "rt_r10_log_pd_mean", "rt_r10_rel_mean", "rt_r10_pd_std",
+    "rt_r25_eng_rate", "rt_r25_deep10_rate", "rt_r25_log_pd_mean", "rt_r25_rel_mean",
+    "rt_eng_streak", "rt_skip_streak", "rt_log_since_eng",
+    "rt_same_day_cnt", "rt_same_day_eng_rate", "rt_same_day_deep_rate", "rt_log_prev_inter_gap",
+]
+
+RT_SEM_COLS = [
+    "rt_sem_sim_last_eng", "rt_sem_has_last_eng",
+    "rt_sem_sim_r5_pos", "rt_sem_has_r5_pos",
+]
+
+RT_DRIFT_COLS = [
+    "rt_drift_eng_sh", "rt_drift_deep_sh",
+    "rt_drift_eng_lg", "rt_drift_deep_lg",
+]
+
+SHORT_TAB_COLS = [
+    "sh_has_hist", "sh_active_days", "sh_vid_cnt", "sh_vid_dur_mean",
+    "sh_vid_eng_rate", "sh_vid_like_rate", "sh_vid_deep10_rate",
+    "sh_vid_comp_rate", "sh_vid_rel_mean", "sh_vid_dis_rate",
+]
+
+LONG_TAB_COLS = [
+    "lg_has_hist", "lg_active_days", "lg_vid_cnt", "lg_vid_dur_mean",
+    "lg_vid_eng_rate", "lg_vid_like_rate", "lg_vid_deep10_rate",
+    "lg_vid_comp_rate", "lg_vid_rel_mean", "lg_vid_dis_rate",
+    "lg_eng_rate_std", "lg_deep_rate_std",
+]
+
+GATE_TAB_COLS = [
+    "gate_hist_span", "gate_drift_eng", "gate_drift_deep",
+    "gate_drift_rel", "gate_drift_vol", "gate_ratio_days",
+]
+
+CROSS_TAB_COLS = [
+    "cross_sh_search", "cross_lg_search", "cross_search_click_rate",
+    "cross_sh_mall", "cross_lg_mall", "cross_lg_mall_nonord", "cross_lg_mall_pay",
+    "cross_sh_ad", "cross_lg_ad", "cross_lg_ad_conv", "cross_lg_cs",
+    "cross_nonvid_ratio", "cross_n_scenes_28d", "cross_rec_search", "cross_rec_mall",
+]
+
+SEM_SHORT_COLS = [
+    "sem_sim_sh_eng", "sem_has_sh_eng",
+    "sem_sim_sh_deep", "sem_has_sh_deep",
+    "sem_sim_sh_comb", "sem_has_sh_comb",
+]
+
+SEM_LONG_COLS = [
+    "sem_sim_lg_eng", "sem_has_lg_eng",
+    "sem_sim_lg_deep", "sem_has_lg_deep",
+    "sem_sim_lg_comb", "sem_has_lg_comb",
+]
+
+SEM_CROSS_COLS = ["sem_sim_cross", "sem_has_cross"]
+SEM_GATE_COLS = ["sem_has_video_vec", "sem_drift_sh_lg", "sem_sim_diff_sh_lg"]
+SEM_PCA_COLS = [f"sem_pca_{i:02d}" for i in range(32)]
+
+
+def load_full_dataframe() -> tuple[pd.DataFrame, list[str]]:
+    """加载表格特征、GPU 中文文本语义特征与零泄露实时会话特征。"""
+    tab = pd.read_parquet(OUT_DATA / "dataset_tabular.parquet")
+    txt = pd.read_parquet(OUT_DATA / "text_features.parquet")
+    rt = pd.read_parquet(OUT_DATA / "realtime_features.parquet")
+    assert len(tab) == len(txt) == len(rt), f"Row mismatch: {len(tab)} vs {len(txt)} vs {len(rt)}"
+    df = pd.concat([tab.reset_index(drop=True), txt.reset_index(drop=True), rt.reset_index(drop=True)], axis=1)
+    prof_cols = sorted([c for c in df.columns if c.startswith("prof_")])
+    return df, prof_cols
+
+
+def get_feature_sets(prof_cols: list[str]) -> dict[str, list[str]]:
+    """返回各类模型、消融实验与三时间尺度 MMoE 分支的特征列集合。"""
+    content_all = INTRINSIC_COLS + POP_COLS
+    sem_all = SEM_SHORT_COLS + SEM_LONG_COLS + SEM_CROSS_COLS + SEM_GATE_COLS + SEM_PCA_COLS
+    rt_all = RT_TAB_COLS + RT_SEM_COLS + RT_DRIFT_COLS
+
+    no_rt_full = (
+        INTRINSIC_COLS + POP_COLS + SHORT_TAB_COLS + LONG_TAB_COLS
+        + GATE_TAB_COLS + CROSS_TAB_COLS + prof_cols + sem_all
+    )
+    full_all = no_rt_full + rt_all
+    full_no_pop = [c for c in full_all if c not in set(POP_COLS)]
+    no_text_full = (
+        INTRINSIC_COLS + POP_COLS + SHORT_TAB_COLS + LONG_TAB_COLS
+        + GATE_TAB_COLS + CROSS_TAB_COLS + prof_cols + RT_TAB_COLS + RT_DRIFT_COLS
+    )
+    no_cross_full = [c for c in full_all if c not in set(CROSS_TAB_COLS + SEM_CROSS_COLS)]
+
+    return {
+        "content_intrinsic_only": INTRINSIC_COLS,
+        "content_only": content_all,
+        "content_plus_profile": content_all + prof_cols,
+        "realtime_only": content_all + prof_cols + RT_TAB_COLS + RT_SEM_COLS,
+        "short_only": content_all + prof_cols + SHORT_TAB_COLS + SEM_SHORT_COLS,
+        "long_only": content_all + prof_cols + LONG_TAB_COLS + SEM_LONG_COLS,
+        "no_realtime_full": no_rt_full,
+        "no_text_full": no_text_full,
+        "no_cross_full": no_cross_full,
+        "full_no_pop": full_no_pop,
+        "full_all": full_all,
+        # 5-Expert Three-Timescale MMoE branches
+        "mmoe_content": INTRINSIC_COLS + POP_COLS + SEM_PCA_COLS + ["sem_has_video_vec"],
+        "mmoe_rt": RT_TAB_COLS + RT_SEM_COLS,
+        "mmoe_short": SHORT_TAB_COLS + SEM_SHORT_COLS,
+        "mmoe_long": LONG_TAB_COLS + SEM_LONG_COLS,
+        "mmoe_cross": CROSS_TAB_COLS + SEM_CROSS_COLS,
+        "mmoe_profile": prof_cols,
+        "mmoe_gate": GATE_TAB_COLS + SEM_GATE_COLS + RT_DRIFT_COLS + [
+            "rt_has_hist", "rt_same_day_cnt", "rt_eng_streak", "rt_skip_streak", "rt_log_since_eng",
+            "sh_has_hist", "lg_has_hist", "sh_vid_cnt", "lg_vid_cnt",
+            "sh_active_days", "lg_active_days", "lg_eng_rate_std", "lg_deep_rate_std", "has_meta",
+        ],
+    }
+
+
+def within_user_auc(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> tuple[float, int]:
+    by_u = defaultdict(list)
+    for u, yt, yp in zip(uids, y_true, y_pred):
+        by_u[u].append((int(yt), float(yp)))
+    aucs = []
+    for lst in by_u.values():
+        if len(lst) < min_rows:
+            continue
+        yt_u = [x[0] for x in lst]
+        s = sum(yt_u)
+        if s == 0 or s == len(yt_u):
+            continue
+        aucs.append(float(roc_auc_score(yt_u, [x[1] for x in lst])))
+    return (float(np.mean(aucs)) if aucs else float("nan")), len(aucs)
+
+
+def within_user_spearman(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> tuple[float, int]:
+    by_u = defaultdict(list)
+    for u, yt, yp in zip(uids, y_true, y_pred):
+        by_u[u].append((float(yt), float(yp)))
+    corrs = []
+    for lst in by_u.values():
+        if len(lst) < min_rows:
+            continue
+        yt_u = [x[0] for x in lst]
+        yp_u = [x[1] for x in lst]
+        if np.std(yt_u) < 1e-8 or np.std(yp_u) < 1e-8:
+            continue
+        r = spearmanr(yt_u, yp_u).statistic
+        if np.isfinite(r):
+            corrs.append(float(r))
+    return (float(np.mean(corrs)) if corrs else float("nan")), len(corrs)
+
+
+def evaluate_business_lift(df_sub: pd.DataFrame, p_eng: np.ndarray, p_deep: np.ndarray) -> dict:
+    """计算汇报中最直观的业务 Top-K 命中率、提升倍数（Lift）、累积捕获率与同用户内首尾对比。"""
+    ye = df_sub["y_engage"].values.astype(np.int32)
+    yd = df_sub["y_deep10"].values.astype(np.int32)
+    pe = np.asarray(p_eng, dtype=np.float64)
+    pd_ = np.asarray(p_deep, dtype=np.float64)
+    n = len(ye)
+    base_e = float(ye.mean())
+    base_d = float(yd.mean())
+
+    ord_e = np.argsort(-pe)
+    topk_eng = {}
+    for pct in (1, 5, 10, 20, 30, 50):
+        k = max(1, int(n * pct / 100.0))
+        hr = float(ye[ord_e[:k]].mean())
+        rec = float(ye[ord_e[:k]].sum() / max(ye.sum(), 1))
+        topk_eng[f"top_{pct}pct"] = {"k": k, "hit_rate": hr, "lift": hr / max(base_e, 1e-9), "recall": rec}
+    bot50_e = float(ye[ord_e[n // 2:]].mean())
+
+    ord_d = np.argsort(-pd_)
+    deep_top10 = float(yd[ord_d[:max(1, n // 10)]].mean())
+    deep_top20 = float(yd[ord_d[:max(1, n // 5)]].mean())
+    deep_bot20 = float(yd[ord_d[-max(1, n // 5):]].mean())
+    deep_acc = float(((pd_ >= 0.5) == yd).mean())
+
+    # Within-user Top 20% vs Bottom 20%
+    wu_e_top, wu_e_bot = [], []
+    wu_d_top, wu_d_bot = [], []
+    tmp = pd.DataFrame({"uid": df_sub["uid"].values, "ye": ye, "yd": yd, "pe": pe, "pd": pd_})
+    for _, g in tmp.groupby("uid"):
+        if len(g) < 30:
+            continue
+        k = max(1, len(g) // 5)
+        if g["ye"].sum() >= 2:
+            ge = g.sort_values("pe", ascending=False)
+            wu_e_top.append(float(ge.iloc[:k]["ye"].mean()))
+            wu_e_bot.append(float(ge.iloc[-k:]["ye"].mean()))
+        gd = g.sort_values("pd", ascending=False)
+        wu_d_top.append(float(gd.iloc[:k]["yd"].mean()))
+        wu_d_bot.append(float(gd.iloc[-k:]["yd"].mean()))
+
+    return {
+        "engage_base_rate": base_e,
+        "engage_topk": topk_eng,
+        "engage_bottom_50pct_hit_rate": bot50_e,
+        "engage_within_user_top20_rate": float(np.mean(wu_e_top)) if wu_e_top else 0.0,
+        "engage_within_user_bot20_rate": float(np.mean(wu_e_bot)) if wu_e_bot else 0.0,
+        "engage_within_user_ratio": float(np.mean(wu_e_top) / max(np.mean(wu_e_bot), 1e-9)) if wu_e_top else 0.0,
+        "deep_base_rate": base_d,
+        "deep_top10_rate": deep_top10,
+        "deep_top20_rate": deep_top20,
+        "deep_bot20_rate": deep_bot20,
+        "deep_top_bot_ratio": deep_top20 / max(deep_bot20, 1e-9),
+        "deep_accuracy_05": deep_acc,
+        "deep_within_user_top20_rate": float(np.mean(wu_d_top)) if wu_d_top else 0.0,
+        "deep_within_user_bot20_rate": float(np.mean(wu_d_bot)) if wu_d_bot else 0.0,
+        "deep_within_user_ratio": float(np.mean(wu_d_top) / max(np.mean(wu_d_bot), 1e-9)) if wu_d_top else 0.0,
+    }
+
+
+def evaluate_predictions(
+    df_sub: pd.DataFrame,
+    p_eng: np.ndarray,
+    p_deep: np.ndarray,
+    p_rel: np.ndarray,
+    p_comp: np.ndarray = None,
+) -> dict:
+    """统一评估三项主任务（显式互动、深度观看、连续相对时长 NMAE）+ 辅助完播任务。"""
+    uids = df_sub["uid"].values
+    ye = df_sub["y_engage"].values.astype(np.int32)
+    yd = df_sub["y_deep10"].values.astype(np.int32)
+    yr = df_sub["y_rel_ratio"].values.astype(np.float64)
+
+    p_eng_c = np.clip(np.asarray(p_eng, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+    p_deep_c = np.clip(np.asarray(p_deep, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+    p_rel_c = np.clip(np.asarray(p_rel, dtype=np.float64), 0.0, 1.0)
+
+    wu_e, wu_eu = within_user_auc(uids, ye, p_eng_c)
+    wu_d, wu_du = within_user_auc(uids, yd, p_deep_c)
+
+    valid_r = yr >= 0.0
+    rel_nmae = float(np.mean(np.abs(yr[valid_r] - p_rel_c[valid_r])))
+    rel_sp = float(spearmanr(yr[valid_r], p_rel_c[valid_r]).statistic)
+    wu_sp, wu_spu = within_user_spearman(uids[valid_r], yr[valid_r], p_rel_c[valid_r])
+
+    res = {
+        "n_samples": int(len(df_sub)),
+        "eng_global_auc": float(roc_auc_score(ye, p_eng_c)),
+        "eng_pr_auc": float(average_precision_score(ye, p_eng_c)),
+        "eng_within_user_auc": wu_e,
+        "eng_within_users": int(wu_eu),
+        "eng_brier": float(brier_score_loss(ye, p_eng_c)),
+        "deep_global_auc": float(roc_auc_score(yd, p_deep_c)),
+        "deep_pr_auc": float(average_precision_score(yd, p_deep_c)),
+        "deep_within_user_auc": wu_d,
+        "deep_within_users": int(wu_du),
+        "deep_brier": float(brier_score_loss(yd, p_deep_c)),
+        "deep_acc_05": float(((p_deep_c >= 0.5) == yd).mean()),
+        "rel_nmae": rel_nmae,
+        "rel_spearman": rel_sp,
+        "rel_within_user_spearman": wu_sp,
+        "rel_within_users": int(wu_spu),
+    }
+
+    if p_comp is not None:
+        yc = df_sub["y_comp"].values.astype(np.int32)
+        p_comp_c = np.clip(np.asarray(p_comp, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+        vc = df_sub["has_meta"].values == 1
+        wu_c, wu_cu = within_user_auc(uids[vc], yc[vc], p_comp_c[vc])
+        res["comp_global_auc"] = float(roc_auc_score(yc[vc], p_comp_c[vc]))
+        res["comp_within_user_auc"] = wu_c
+        res["comp_within_users"] = int(wu_cu)
+        dur_bins = df_sub["duration_bin"].values
+        bin_names = {1: "<=15s", 2: "15-30s", 3: "30-60s", 4: "60-180s", 5: ">180s"}
+        bin_aucs = {}
+        for b, bname in bin_names.items():
+            m = dur_bins == b
+            if m.sum() >= 50 and 0 < yc[m].sum() < m.sum():
+                bin_aucs[bname] = {
+                    "n": int(m.sum()),
+                    "pos_rate": float(yc[m].mean()),
+                    "auc": float(roc_auc_score(yc[m], p_comp_c[m])),
+                }
+        res["comp_auc_by_dur_bin"] = bin_aucs
+
+    return res

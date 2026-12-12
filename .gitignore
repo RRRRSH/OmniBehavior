@@ -1,0 +1,19 @@
+# Raw dataset (~3.35 GiB, download separately per README.md)
+raw_user_data/
+.cache/
+
+# Large intermediate embedding & raw text caches (reproducible via 02 & 03)
+outputs/data/unique_text_embs_f16.npy
+outputs/data/unique_texts.parquet
+outputs/data/daily_text_events.parquet
+
+# Python / OS / IDE artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

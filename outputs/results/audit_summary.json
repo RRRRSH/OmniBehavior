@@ -1,0 +1,121 @@
+{
+  "n_users": 200,
+  "users_with_profile": 198,
+  "total_events_all": 2120519,
+  "total_events_91d": 2119502,
+  "out_of_range_events": 1017,
+  "scene_counts_all": {
+    "广告推荐": 4617,
+    "直播间": 147453,
+    "视频浏览": 1945352,
+    "商城购物": 14621,
+    "电商客服对话": 1173,
+    "搜索行为": 7303
+  },
+  "scene_counts_91d": {
+    "广告推荐": 4617,
+    "直播间": 146457,
+    "视频浏览": 1945331,
+    "商城购物": 14621,
+    "电商客服对话": 1173,
+    "搜索行为": 7303
+  },
+  "scene_user_coverage": {
+    "广告推荐": 135,
+    "直播间": 185,
+    "视频浏览": 187,
+    "商城购物": 130,
+    "电商客服对话": 61,
+    "搜索行为": 165
+  },
+  "vid_meta": {
+    "n": 1945331,
+    "caption": 1378451,
+    "ocr": 809026,
+    "asr": 711227,
+    "dur": 1378432,
+    "engage": 75639,
+    "like": 56056,
+    "dislike": 6083,
+    "deep10": 858614,
+    "comp": 342339,
+    "like_with_lc0": 17282,
+    "caption_rate": 0.7085945785061771,
+    "ocr_rate": 0.41588089636159603,
+    "asr_rate": 0.36560718972760936,
+    "dur_rate": 0.7085848115307883,
+    "engage_rate": 0.03888232902267018,
+    "deep10_rate": 0.44137167402359806,
+    "comp_rate_all": 0.17597982040074414,
+    "comp_rate_with_dur": 0.24835392678057386,
+    "like_with_likecnt0_rate": 0.30829884401312974
+  },
+  "live_audit": {
+    "total": 146457,
+    "isl_true": 24467,
+    "isl_false": 46911,
+    "isl_none": 75079,
+    "isl_none_rate": 0.5126351079156339,
+    "cart_total": 3651,
+    "cart_positive_users": 97,
+    "cart_top1_share": 0.2807450013694878,
+    "cart_top5_share": 0.48589427554094766,
+    "cart_top10_share": 0.6157217200766913,
+    "items_rate_when_cart": 0.6748835935360176,
+    "items_rate_when_nocart": 0.0,
+    "cutoff_10_28_users": 37,
+    "cutoff_11_04_users": 42,
+    "oct19_nov04_ge20_dropped_zero_nov": 82,
+    "oct19_28_n": 38276,
+    "nov06_30_n": 4932,
+    "oct19_28_rates": {
+      "click_cart": 0.022912530044936773,
+      "like": 0.056275472881178804,
+      "comment": 0.10876267112550946,
+      "send_gift": 0.009692757863935626
+    },
+    "nov06_30_rates": {
+      "click_cart": 0.12145174371451743,
+      "like": 0.13483373884833738,
+      "comment": 0.2899432278994323,
+      "send_gift": 0.0364963503649635
+    }
+  },
+  "mall_audit": {
+    "add_cart": 174,
+    "pay": 2598,
+    "pay_nonord": 632
+  },
+  "profile_counts": {
+    "age_group": {
+      "31-40": 64,
+      "24-30": 43,
+      "50+": 38,
+      "18-23": 21,
+      "41-49": 21,
+      "unknown": 7,
+      "12-17": 6
+    },
+    "gender": {
+      "male": 108,
+      "female": 68,
+      "unknown": 24
+    },
+    "edu": {
+      "high_school_or_below": 169,
+      "college": 14,
+      "bachelor_plus": 13,
+      "unknown": 4
+    },
+    "marital": {
+      "partnered": 149,
+      "unknown": 45,
+      "single": 6
+    },
+    "has_children": {
+      "yes": 93,
+      "unknown": 84,
+      "no": 23
+    }
+  }
+}
