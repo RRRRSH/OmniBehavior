@@ -855,6 +855,50 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     lines.append("关联高清图：`fig09_cross_scene_dynamics.png`。")
     lines.append("")
 
+    llm_comb_path = OUT_RES / "llm_benchmark_combined.json"
+    if llm_comb_path.exists():
+        with open(llm_comb_path, "r", encoding="utf-8") as f:
+            lc = json.load(f)
+        bs = lc["benchmark_slice"]
+        um = lc["unified_models"]
+        mc = lc["mean_collapse"]
+        lines.append("---")
+        lines.append("")
+        lines.append("## 七、端侧 + 云端大模型（Qwen2.5-7B / DeepSeek-Flash）零样本对照实验（呼应原论文核心结论）")
+        lines.append("")
+        lines.append(
+            f"> 在 11 月终考集中按用户互动率 20 分位抽取 **20 名代表用户 × 30 条视频 = {bs['n_samples']} 条同口径考题**"
+            f"（真实显式互动率 `{bs['true_engage_rate']*100:.2f}%`，深看率 `{bs['true_deep10_rate']*100:.2f}%`），"
+            f"用完全相同的严格因果特征对比 **端侧 `Qwen2.5-7B-Instruct`（4-bit NF4）**、**云端旗舰 `DeepSeek-Flash`** 与 **自研专用融合模型**："
+        )
+        lines.append("")
+        lines.append("| 评测模型 | 互动 Global AUC | 互动 Within-User AUC | 互动 PR-AUC | 深看 Global AUC | 深看 Within-User AUC | 连续时长 NMAE (↓) | 单条推理耗时 (ms) |")
+        lines.append("|---|---:|---:|---:|---:|---:|---:|---:|")
+        for key in ("local_short", "local_full", "cloud_deepseek_short", "cloud_deepseek_full", "mmoe_gru", "lgbm_tuned", "hybrid_50_50"):
+            item = um[key]
+            m = item["metrics"]
+            ms_disp = item.get("ms_json", item["ms"]) if key == "local_full" else item["ms"]
+            lines.append(
+                f"| {item['table_name']} | {m['eng_global_auc']:.4f} | **{m['eng_within_user_auc']:.4f}** | "
+                f"{m['eng_pr_auc']:.4f} | {m['deep_global_auc']:.4f} | {m['deep_within_user_auc']:.4f} | "
+                f"{m['rel_nmae']:.4f} | {ms_disp:,.2f} |"
+            )
+        ds_f = um["cloud_deepseek_full"]
+        hy_f = um["hybrid_50_50"]
+        lines.append("")
+        lines.append(
+            f"- **三大核心对照结论（与 OmniBehavior 原论文一脉相承）**：\n"
+            f"  1. **精度与个人排序代差**：自研 50/50 融合在完全同一批 600 条考题上比云端 `DeepSeek-Flash(全量)` 高出 "
+            f"**+{(hy_f['metrics']['eng_global_auc']-ds_f['metrics']['eng_global_auc'])*100:.2f}pp** Global AUC（`0.9291 vs 0.8138`）、"
+            f"**+{(hy_f['metrics']['eng_within_user_auc']-ds_f['metrics']['eng_within_user_auc'])*100:.2f}pp** Within-User AUC（`0.8359 vs 0.6460`），"
+            f"相对时长误差 NMAE 降低 **{(1 - hy_f['metrics']['rel_nmae']/ds_f['metrics']['rel_nmae'])*100:.1f}%**（`0.1466 vs 0.2252`）；\n"
+            f"  2. **三时间尺度特征对大模型同样有效，但零样本推理仍有上限**：加入我们构造的三尺度摘要+跨场景文本后，`Qwen2.5-7B` 的 Within-User AUC 从 `0.5598` 升至 **`0.7059`**、`DeepSeek-Flash` 从 `0.5031` 升至 **`0.6460`**，但面对毫秒级连划动量与数值比值仍明显不如轻量化专用网络；\n"
+            f"  3. **过度保守/校准失真与连续时长均值坍缩 + 10 万倍速度优势**：在提示词中加入自然低赞率警示后，`Qwen2.5-7B` 出现过度保守坍缩（硬判正例率 `0.0%`），`DeepSeek-Flash` 硬判精确率 `58.1%`（融合同 K 达 `67.3%`）；在连续观看时长上，`DeepSeek-Flash` 预测标准差仅 `{mc['cloud_deepseek_full_rel_std']:.3f}`（真实双峰分布 `std={mc['true_rel_std']:.3f}`、融合模型 `{mc['hybrid_rel_std']:.3f}`）；且融合模型单条耗时仅 `{hy_f['ms']:.2f} ms`，比云端 `DeepSeek-Flash`（`{ds_f['ms']:.1f} ms`）快 **{ds_f['ms']/max(hy_f['ms'],1e-6):,.0f} 倍**！"
+        )
+        lines.append("")
+        lines.append("关联高清图：`fig10_llm_vs_specialized_benchmark.png`。")
+        lines.append("")
+
     rep_path = BASE_DIR / "experiment_report.md"
     rep_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"[07] Generated {rep_path}")

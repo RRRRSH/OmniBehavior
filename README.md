@@ -1,6 +1,6 @@
 # OmniBehavior：快手用户短视频多维交互预测与跨场景行为分析
 
-本仓库包含课程汇报《长周期跨场景视角下的快手用户短视频多维交互预测：内容语义、三时间尺度记忆与冷启动泛化》的完整可复现代码、全套核心特征表与序列张量、10 张 300 DPI 中文高清汇报图、实验总报告以及大白话演讲主线指南。
+本仓库包含课程汇报《长周期跨场景视角下的快手用户短视频多维交互预测：内容语义、三时间尺度记忆与冷启动泛化》的完整可复现代码、全套核心特征表与序列张量、11 张 300 DPI 中文高清汇报图、实验总报告以及大白话演讲主线指南。
 
 ---
 
@@ -13,8 +13,9 @@
   - 深度观看 ≥10s：Global AUC **`0.8195`** · Within-User AUC **`0.7410`** · 准确率 **`73.98%`**
   - 连续相对时长（对齐原论文）：NMAE **`0.1344`**（比常数基线 `0.2175` 降约 38%）· Spearman **`0.6960`**
   - 业务落地效果：Top 1% 互动命中率 **`78.60%`（18.84× Lift）**，Top 20% 捕获 **`87.9%`** 全部真实互动，同用户内前 20% vs 后 20% 互动率差距 **`15.81 倍`**（树模型 **`21.74 倍`**）；陌生新用户仅靠分钟级实时会话即可将 AUC 从 `0.7504`（加静态画像掉至 `0.7234`）跃升至 **`0.9082`（用户内 `0.7535`）**。
+  - **大模型零样本对照**（600 条同源分层切片）：专项 Hybrid 对比端侧 **Qwen2.5-7B (4-bit)** 与云端 **DeepSeek-Flash**，高价值互动 Global AUC 领先 **+0.115~0.296**（`0.9291` vs `0.8138`/`0.7685`）、用户内排序 AUC 领先 **+0.130~0.333**（`0.8359` vs `0.7059`/`0.6460`）、NMAE 误差降低 **34.9%~59.7%**，且单条推理延迟快 **`103,198×`**。
 
-演讲故事主线与 11 页 PPT 现成口播稿见 [presentation_guide.md](presentation_guide.md)；详细数据表格与案例剖析见 [experiment_report.md](experiment_report.md)。
+演讲故事主线与 12 页 PPT 现成口播稿见 [presentation_guide.md](presentation_guide.md)；详细数据表格与案例剖析见 [experiment_report.md](experiment_report.md)。
 
 ---
 
@@ -36,11 +37,13 @@ OmniBehavior/
 │   ├── 04_train_baselines_and_ablation.py # LightGBM 3深度因果重训集成、12组消融、局部切片A/B与反事实检验
 │   ├── 05_train_mmoe.py             # PyTorch GRU+目标注意力 5 专家 MMoE、门控可解释性与 50/50 互补融合
 │   ├── 06_cold_start_transfer.py    # 5 折跨用户 × 跨时间双重留出冷启动曲线（含分钟级实时破冰）
-│   └── 07_generate_report_figures.py # 生成 fig00、fig04–fig09 高清图并自动产出 experiment_report.md
+│   ├── 07_generate_report_figures.py # 生成 fig00、fig04–fig09 高清图并自动产出 experiment_report.md
+│   ├── 08_llm_benchmark_comparison.py # 冻结 600 条零样本切片 + 端侧 Qwen2.5-7B (4-bit) 对照基准
+│   └── 08b_cloud_llm_benchmark.py   # 云端 DeepSeek-Flash 对照基准 + 7 模型合并汇总与 fig10 出图
 └── outputs/
     ├── data/                        # 已附带全部 Parquet 特征表与压缩有序序列张量 rt_seq_12.npz（免下原始数据直接建模）
     ├── results/                     # 全部 JSON / NPZ / Parquet 实验结果、预测与门控分析
-    └── figures/                     # 10 张 300 DPI 中文高清 PPT 图表（fig00–fig09）
+    └── figures/                     # 11 张 300 DPI 中文高清 PPT 图表（fig00–fig10）
 ```
 
 ---
@@ -51,7 +54,7 @@ OmniBehavior/
 克隆仓库后直接查看：
 - **核心演讲稿与大纲**：[presentation_guide.md](presentation_guide.md)（4 幕故事主线、4 个大白话指标、11 页 PPT 每页配图与现成口播词、8 个答辩 Q&A）
 - **汇总数据报告**：[experiment_report.md](experiment_report.md)（全部精准数字、消融与真实案例）
-- **全部 10 张高清 PPT 原图（`outputs/figures/`）**：
+- **全部 11 张高清 PPT 原图（`outputs/figures/`）**：
   - `fig00_system_architecture.png`：GRU+目标注意力三时间尺度 5 专家软门控 MMoE 架构全景图
   - `fig01_live_logging_audit.png`：直播间 9 天断档、79 人硬截断与 `context.items` 泄露审计
   - `fig02_scene_and_video_overview.png`：6 场景资产体量平稳性与短视频多模态/标签全景
@@ -62,6 +65,7 @@ OmniBehavior/
   - `fig07_cold_start_transfer_curve.png`：5 折未见用户冷启动迁移曲线（含分钟级实时会话破冰）
   - `fig08_business_topk_lift.png`：Top-K 业务命中率、提升倍数（Lift）与同用户首尾差距
   - `fig09_cross_scene_dynamics.png`：4 大场景 24 小时节律分化、30 分钟转移矩阵与搜后即刷效应
+  - `fig10_llm_vs_specialized_benchmark.png`：端侧 Qwen2.5-7B + 云端 DeepSeek-Flash 与三时间尺度专项模型 600 样本头对头对照（精度/校准/均值塌缩/速度帕累托）
 
 ### 2. 开发队友 — 路线 A：直接用仓库内置特征表跑模型/调参（免下 3.35 GB 原始数据）
 本仓库已在 `outputs/data/` 内附带除 `unique_text_embs_f16.npy`（443.7 MB，超 GitHub 单文件 100 MB 限制）外的全部核心特征与序列文件（`dataset_tabular.parquet`、`text_features.parquet`、`realtime_features.parquet`、`rt_seq_12.npz`、`unique_texts.parquet`、`daily_text_events.parquet`、`user_profiles.parquet`）。
