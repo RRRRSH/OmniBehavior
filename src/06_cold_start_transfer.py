@@ -1,11 +1,15 @@
 """
-模块 6（LightGBM 极速版）：五折完全留出用户（跨用户 × 跨时间双重留出）冷启动迁移曲线
+模块 6（LightGBM 极速版）：五折未见用户泛化（跨用户 × 跨时间双重留出）信息阶梯
 -------------------------------------------------------------------------------------
-严格评测协议：
+评测协议：
   - 每一折 f ∈ {0..4}：
-      * 训练集：split == 'train' (9/15–10/26) 且 user_fold != f（仅 80% 用户）
-      * 测试集：split == 'test'  (11/03–11/30) 且 user_fold == f（20% 训练从未见过的用户）
-  - 汇总 5 折全部留出预测，覆盖同一批 86,915 条 11 月测试样本，严格比较 7 个信息阶梯。
+      * 训练集：split == 'train' (9/15–10/26) 且 user_fold != f（80% 用户）
+      * 测试集：split == 'test'  (11/03–11/30) 且 user_fold == f（训练中从未出现过的 20% 用户）
+  - 汇总 5 折留出预测，覆盖同一批 86,915 条 11 月测试样本，比较 7 个信息阶梯；同时报告逐折指标与折间均值±标准差。
+
+口径说明：这是“模型从未见过该用户”的泛化实验，不是真正的新用户冷启动——测试用户本身是 9–11 月持续活跃的成熟账号，
+阶梯中的实时会话 / 近 N 天历史特征来自他们自己的真实行为。“0 天历史”两档只使用视频内容与静态画像，
+最接近冷启动；其余各档表示“若能拿到这么多该用户的历史，模型能做到多好”。
 """
 
 import json
@@ -69,6 +73,7 @@ def run_5fold_unseen_tier(df_tr, df_te, cols):
     yr_tr = df_tr["y_rel_ratio"].values
     tr_folds = df_tr["user_fold"].values
     te_folds = df_te["user_fold"].values
+    fold_metrics = []
 
     for f in range(5):
         m_tr = tr_folds != f
@@ -98,7 +103,17 @@ def run_5fold_unseen_tier(df_tr, df_te, cols):
         r_rel.fit(X_tr_r[irf], y_tr_r[irf], eval_set=[(X_tr_r[ire], y_tr_r[ire])], callbacks=cb)
         oof_rel[m_te] = np.clip(r_rel.predict(X_te_f), 0.0, 1.0)
 
-    return evaluate_predictions(df_te, oof_eng, oof_deep, oof_rel)
+        sub = df_te.loc[m_te].reset_index(drop=True)
+        fm = evaluate_predictions(sub, oof_eng[m_te], oof_deep[m_te], oof_rel[m_te])
+        fold_metrics.append({"fold": f, "n_test_users": int(sub["uid"].nunique()), **fm})
+
+    pooled = evaluate_predictions(df_te, oof_eng, oof_deep, oof_rel)
+    keys = ["eng_global_auc", "eng_pr_auc", "eng_within_user_auc", "deep_global_auc", "deep_within_user_auc", "rel_nmae"]
+    fold_summary = {
+        k: {"mean": float(np.nanmean([fm[k] for fm in fold_metrics])), "std": float(np.nanstd([fm[k] for fm in fold_metrics]))}
+        for k in keys
+    }
+    return pooled, fold_metrics, fold_summary
 
 
 def main():
@@ -124,20 +139,30 @@ def main():
         ("tier5_28d_full", "28 天完整历史：三时间尺度 + 跨场景全特征", 28, fsets["full_all"]),
     ]
 
-    out = {"protocol": "5-fold unseen-user holdout (train=Sep15-Oct26 80% users, test=Nov3-Nov30 20% unseen users, LightGBM)", "tiers": {}}
-    print(f"[06] Running 5-fold unseen-user cold-start curve (LightGBM) on {len(df_te):,} Nov test rows ({df_te['uid'].nunique()} unseen users)...")
+    out = {
+        "protocol": "5-fold unseen-user holdout (train=Sep15-Oct26 80% users, test=Nov3-Nov30 20% unseen users, LightGBM)",
+        "interpretation": (
+            "未见用户泛化实验：测试用户未参与训练，但都是成熟活跃账号；除 0 天历史两档外，各档使用了该用户自己的实时会话/历史特征，"
+            "不能直接等同于新用户冷启动效果。test 为 5 折留出预测汇总后的指标，fold_summary 为逐折指标的均值±标准差。"
+        ),
+        "tiers": {},
+    }
+    print(f"[06] Running 5-fold unseen-user generalization ladder (LightGBM) on {len(df_te):,} Nov test rows ({df_te['uid'].nunique()} unseen users)...")
     for key, label, days_hist, cols in tiers:
         tk0 = time.time()
-        m = run_5fold_unseen_tier(df_tr, df_te, cols)
+        m, folds, fsum = run_5fold_unseen_tier(df_tr, df_te, cols)
         out["tiers"][key] = {
             "label": label,
             "history_days": days_hist,
             "n_features": len(cols),
             "test": m,
+            "fold_summary": fsum,
+            "folds": folds,
         }
         print(
             f"  {key:20s} ({str(days_hist):>4s}d, {len(cols):3d}f, {time.time()-tk0:4.1f}s) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
-            f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}) | NMAE={m['rel_nmae']:.4f}"
+            f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}) | NMAE={m['rel_nmae']:.4f} | "
+            f"fold WU={fsum['eng_within_user_auc']['mean']:.4f}±{fsum['eng_within_user_auc']['std']:.4f}", flush=True
         )
 
     with open(OUT_RES / "cold_start_transfer.json", "w", encoding="utf-8") as f:

@@ -140,6 +140,7 @@ def scan_single_user(path_str: str) -> dict:
     vid_deep10 = 0
     vid_comp = 0
     vid_like_with_likecnt0 = 0
+    vid_like_with_likecnt_missing = 0  # like_cnt 字段缺失（统计缺失≠真实 0 赞）
     vid_play_durs = []
 
     # Live stats (all + audit periods)
@@ -225,7 +226,10 @@ def scan_single_user(path_str: str) -> dict:
                 vid_engage += 1
             if has_like:
                 vid_like += 1
-                if (ctx.get("like_cnt") or 0) == 0:
+                lc = ctx.get("like_cnt")
+                if lc is None:
+                    vid_like_with_likecnt_missing += 1
+                elif lc == 0:
                     vid_like_with_likecnt0 += 1
             if has_dis:
                 vid_dislike += 1
@@ -320,7 +324,7 @@ def scan_single_user(path_str: str) -> dict:
         "vid_meta": {
             "n": vid_n, "caption": vid_has_caption, "ocr": vid_has_ocr, "asr": vid_has_asr,
             "dur": vid_has_dur, "engage": vid_engage, "like": vid_like, "dislike": vid_dislike,
-            "deep10": vid_deep10, "comp": vid_comp, "like_with_lc0": vid_like_with_likecnt0,
+            "deep10": vid_deep10, "comp": vid_comp, "like_with_lc0": vid_like_with_likecnt0, "like_with_lc_missing": vid_like_with_likecnt_missing,
         },
         "live_audit": {
             "n": live_n, "isl_true": live_isl_true, "isl_false": live_isl_false, "isl_none": live_isl_none,
@@ -704,6 +708,7 @@ def main():
             "comp_rate_all": vid_meta["comp"] / vid_meta["n"],
             "comp_rate_with_dur": vid_meta["comp"] / vid_meta["dur"],
             "like_with_likecnt0_rate": vid_meta["like_with_lc0"] / vid_meta["like"],
+            "like_with_likecnt_missing_rate": vid_meta["like_with_lc_missing"] / vid_meta["like"],
         },
         "live_audit": {
             "total": int(la_tot["n"]),

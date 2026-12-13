@@ -181,6 +181,9 @@ def process_single_user(path_str: str) -> dict:
                     ocr_s = ctx.get("ocr") or ""
                     asr_s = ctx.get("asr") or ""
 
+                    # 注意：context 中的全站计数是在本次播放退出时刻快照的，已经包含当前用户本次的点赞/完播/减少推荐等行为。
+                    # 这里按原样落盘，建模前由 utils_eval.remove_own_action_from_counters 用本行标签扣除本人本次行为，
+                    # 无法扣除的评论/分享/收藏/关注/下载计数不进入任何模型（详见 robustness_audit.json → counter_leakage）。
                     pc = float(ctx.get("play_cnt") or 0.0)
                     sc = float(ctx.get("show_cnt") or 0.0)
                     lc = float(ctx.get("like_cnt") or 0.0)

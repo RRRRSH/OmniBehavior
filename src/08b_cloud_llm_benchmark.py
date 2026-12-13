@@ -1,14 +1,15 @@
 """
 模块 8B（阶段 2 云端大模型并行对照）：通过 magpie OpenAI 网关评测云端大模型并合并全量 fig10 对照图
 -----------------------------------------------------------------------------------------------------
-调用验证通过的本地 magpie 网关 (http://127.0.0.1:3540/v1, Bearer magpie)，在完全冻结的同一批
-600 条 11 月终考视频 (outputs/results/llm_benchmark_slice_600.parquet) 上并发评测 3 组云端对照：
+调用本地 magpie 网关 (http://127.0.0.1:3540/v1, Bearer magpie)，在完全冻结的同一批
+600 条 11 月测试视频 (outputs/results/llm_benchmark_slice_600.parquet) 上并发评测 2 组云端对照：
   1. cloud_deepseek_short : auto/dfmodel (DeepSeek-Flash) + 3天短上下文 Prompt
   2. cloud_deepseek_full  : auto/dfmodel (DeepSeek-Flash) + 全量三尺度跨场景 Prompt
-  3. cloud_sensenova_full : raccoon/sn-sensenova-6-8-flash-lite (SenseNova-6.8-Lite) + 全量 Prompt
+（早期计划中的 SenseNova 对照未运行，任何结果中都不包含它。）
 
-完成后自动（或通过 --merge-only）与端侧 Qwen2.5-7B-Instruct (08) 及专用融合模型合并，
-产出 outputs/results/llm_benchmark_combined.json 与出版级 4 联对照图 fig10_llm_vs_specialized_benchmark.png。
+完成后自动（或通过 --merge-only）与端侧 Qwen2.5-7B-Instruct (08) 及专用模型合并：专用模型指标按 te_row_idx
+用 04/05 最新落盘的预测重算，附有效 JSON 行对比、同 K 精确率与用户级配对检验，
+产出 outputs/results/llm_benchmark_combined.json 与 4 联对照图 fig10_llm_vs_specialized_benchmark.png。
 """
 
 import argparse
@@ -23,9 +24,18 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy.stats import wasserstein_distance
 from sklearn.metrics import f1_score, precision_score, recall_score
 
-from utils_eval import OUT_FIG, OUT_RES, evaluate_predictions
+from utils_eval import (
+    OUT_FIG,
+    OUT_RES,
+    cluster_bootstrap_metric_diff,
+    evaluate_predictions,
+    load_full_dataframe,
+    paired_within_user_test,
+    within_user_auc_ci,
+)
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
@@ -192,8 +202,95 @@ def run_single_cloud_spec(slice_df: pd.DataFrame, key: str, model_id: str, disp_
     return stats, arrays
 
 
+def _slice_frame_and_preds(loc_df: pd.DataFrame, cld_df: pd.DataFrame):
+    """用 te_row_idx 把 600 条切片对齐到当前测试集，并用 04/05 最新落盘的预测重算专用模型（不沿用 08 运行时的旧数值）。"""
+    assert np.array_equal(loc_df["te_row_idx"].values, cld_df["te_row_idx"].values), "local / cloud slices are not aligned"
+    df, _ = load_full_dataframe()
+    df_te = df[df["split"] == "test"].reset_index(drop=True)
+    idx = loc_df["te_row_idx"].values.astype(np.int64)
+    sl = df_te.iloc[idx].reset_index(drop=True)
+    assert np.array_equal(sl["y_engage"].values, loc_df["y_engage"].values), "te_row_idx no longer matches the test split"
+    assert np.allclose(sl["y_rel_ratio"].values, loc_df["y_rel_ratio"].values, atol=1e-5, equal_nan=True), "te_row_idx no longer matches the test split (y_rel_ratio)"
+    gb = np.load(OUT_RES / "gbdt_test_preds.npz")
+    mm = pd.read_parquet(OUT_RES / "mmoe_test_preds_and_gates.parquet")
+    f64 = lambda a: np.asarray(a, dtype=np.float64)
+    preds = {
+        "local_short": (f64(loc_df["llm_short_eng_prob"]), f64(loc_df["llm_short_deep_prob"]), f64(loc_df["llm_short_rel"])),
+        "local_full": (f64(loc_df["llm_full_eng_prob"]), f64(loc_df["llm_full_deep_prob"]), f64(loc_df["llm_full_rel"])),
+        "cloud_deepseek_short": (f64(cld_df["cloud_deepseek_short_eng_prob"]), f64(cld_df["cloud_deepseek_short_deep_prob"]), f64(cld_df["cloud_deepseek_short_rel"])),
+        "cloud_deepseek_full": (f64(cld_df["cloud_deepseek_full_eng_prob"]), f64(cld_df["cloud_deepseek_full_deep_prob"]), f64(cld_df["cloud_deepseek_full_rel"])),
+        "heuristic_rt": (f64(sl["rt_r10_eng_rate"]), f64(sl["rt_r10_deep10_rate"]), f64(sl["exp_rel_r10_med"])),
+        "mmoe_gru": (f64(mm["p_eng_mmoe"].values[idx]), f64(mm["p_deep_mmoe"].values[idx]), f64(mm["p_rel_mmoe"].values[idx])),
+        "lgbm_tuned": (f64(gb["p_eng"][idx]), f64(gb["p_deep"][idx]), f64(gb["p_rel"][idx])),
+        "hybrid_50_50": (f64(mm["p_eng_hybrid"].values[idx]), f64(mm["p_deep_hybrid"].values[idx]), f64(mm["p_rel_hybrid"].values[idx])),
+    }
+    hard = {
+        "local_short": loc_df["llm_short_eng_hard"].values.astype(np.int32),
+        "local_full": loc_df["llm_full_eng_hard"].values.astype(np.int32),
+        "cloud_deepseek_short": cld_df["cloud_deepseek_short_eng_hard"].values.astype(np.int32),
+        "cloud_deepseek_full": cld_df["cloud_deepseek_full_eng_hard"].values.astype(np.int32),
+    }
+    valid = {
+        "cloud_deepseek_short": cld_df["cloud_deepseek_short_valid"].values.astype(bool),
+        "cloud_deepseek_full": cld_df["cloud_deepseek_full_valid"].values.astype(bool),
+    }
+    return sl, preds, hard, valid
+
+
+def _precision_at_k(y: np.ndarray, score: np.ndarray, k: int) -> float:
+    if k <= 0:
+        return float("nan")
+    return float(y[np.argsort(-score, kind="stable")[:k]].mean())
+
+
+def _qualitative_cases(sl: pd.DataFrame, preds: dict, texts: list) -> list:
+    """示意性极端对比例：按“差值最大”挑选（公开规则），并成对给出反方向的例子；每例同时列出 Qwen / DeepSeek / 融合三者的预测。"""
+    ye = sl["y_engage"].values
+    yr = sl["y_rel_ratio"].values
+    hy_e, hy_r = preds["hybrid_50_50"][0], preds["hybrid_50_50"][2]
+    cases = []
+
+    def pack(i, key, tag, rule):
+        return {
+            "case_key": key,
+            "type": tag,
+            "selection_rule": rule,
+            "slice_row": int(i),
+            "uid": str(sl.iloc[i]["uid"]),
+            "date": str(sl.iloc[i]["date"]),
+            "text": str(texts[i])[:80],
+            "duration_sec": float(sl.iloc[i]["duration"]),
+            "rt_skip_streak": int(sl.iloc[i]["rt_skip_streak"]),
+            "is_repeat_exposure": int(sl.iloc[i]["is_repeat_exposure"]),
+            "true_engage": int(ye[i]),
+            "true_rel_ratio": float(yr[i]),
+            "qwen_full_prob": float(preds["local_full"][0][i]),
+            "qwen_full_rel": float(preds["local_full"][2][i]),
+            "deepseek_full_prob": float(preds["cloud_deepseek_full"][0][i]),
+            "deepseek_full_rel": float(preds["cloud_deepseek_full"][2][i]),
+            "hybrid_prob": float(hy_e[i]),
+            "hybrid_rel": float(hy_r[i]),
+        }
+
+    for lk, lname in (("local_full", "Qwen2.5-7B"), ("cloud_deepseek_full", "DeepSeek-Flash")):
+        le, lr = preds[lk][0], preds[lk][2]
+        pos = np.where(ye == 1)[0]
+        g = hy_e[pos] - le[pos]
+        cases.append(pack(int(pos[np.argmax(g)]), f"eng_llm_missed__{lk}", f"{lname} 漏判、融合模型命中的真实互动",
+                          f"真实互动样本中“融合概率 − {lname} 概率”最大的一条"))
+        cases.append(pack(int(pos[np.argmin(g)]), f"eng_hybrid_missed__{lk}", f"{lname} 命中、融合模型漏判的真实互动（反方向）",
+                          f"真实互动样本中“{lname} 概率 − 融合概率”最大的一条"))
+        gap = np.abs(yr - lr) - np.abs(yr - hy_r)
+        gap = np.where(yr >= 0, gap, np.nan)
+        cases.append(pack(int(np.nanargmax(gap)), f"rel_llm_worse__{lk}", f"相对时长：{lname} 误差远大于融合模型",
+                          f"|真实−{lname}| − |真实−融合| 最大的一条"))
+        cases.append(pack(int(np.nanargmin(gap)), f"rel_hybrid_worse__{lk}", f"相对时长：融合模型误差远大于 {lname}（反方向）",
+                          f"|真实−融合| − |真实−{lname}| 最大的一条"))
+    return cases
+
+
 def merge_and_plot_all():
-    """合并端侧 Qwen2.5-7B + 云端 DeepSeek-Flash + 专用模型（对称 7 模型对比），并绘制终极 fig10。"""
+    """合并端侧 Qwen2.5-7B + 云端 DeepSeek-Flash + 专用模型（同一 600 条），重算指标与置信区间，并绘制 fig10。"""
     cloud_json_p = OUT_RES / "cloud_llm_results.json"
     cloud_preds_p = OUT_RES / "cloud_llm_preds.parquet"
     local_json_p = OUT_RES / "llm_benchmark_results.json"
@@ -210,245 +307,261 @@ def merge_and_plot_all():
     loc_df = pd.read_parquet(local_preds_p)
     cld_df = pd.read_parquet(cloud_preds_p)
     assert len(loc_df) == len(cld_df), "Row count mismatch between local and cloud benchmark preds!"
+    slice_meta = pd.read_parquet(OUT_RES / "llm_benchmark_slice_600.parquet", columns=["te_row_idx", "video_text"])
+    assert np.array_equal(slice_meta["te_row_idx"].values, loc_df["te_row_idx"].values)
 
     loc_name = loc["efficiency"]["llm_short_name"]
+    sl, preds, hard, valid = _slice_frame_and_preds(loc_df, cld_df)
+    ye = sl["y_engage"].values.astype(np.int32)
+    yr = sl["y_rel_ratio"].values.astype(np.float64)
+    uids = sl["uid"].values
+    k_true = int(ye.sum())
 
-    # Unified 7-model registry (strictly same 600 rows!)
-    unified_models = {
-        "local_short": {
-            "label": f"{loc_name}\n(端侧短)",
-            "table_name": f"端侧 `{loc_name}`（3天短上下文）",
-            "metrics": loc["models"]["llm_short"],
-            "ms": loc["efficiency"]["llm_short_ms_per_sample_logit"],
-            "ms_json": loc["efficiency"]["llm_short_ms_per_sample_logit"],
-            "hard_pos": loc["positivity_bias"]["llm_short_hard_pos_rate"],
-            "prec": loc["positivity_bias"]["llm_short_hard_precision"],
-            "f1": loc["positivity_bias"]["llm_short_hard_f1"],
-            "rel_std": loc["mean_collapse"]["llm_short_rel_std"],
-        },
-        "local_full": {
-            "label": f"{loc_name}\n(端侧全量)",
-            "table_name": f"端侧 `{loc_name}`（全量三尺度）",
-            "metrics": loc["models"]["llm_full"],
-            "ms": loc["efficiency"]["llm_full_ms_per_sample_logit"],
-            "ms_json": loc["efficiency"]["llm_full_ms_per_sample_json"],
-            "hard_pos": loc["positivity_bias"]["llm_full_hard_pos_rate"],
-            "prec": loc["positivity_bias"]["llm_full_hard_precision"],
-            "f1": loc["positivity_bias"]["llm_full_hard_f1"],
-            "rel_std": loc["mean_collapse"]["llm_full_rel_std"],
-        },
-        "cloud_deepseek_short": {
-            "label": "DeepSeek-Flash\n(云端短)",
-            "table_name": "云端 `DeepSeek-Flash`（3天短上下文）",
-            "metrics": cld["runs"]["cloud_deepseek_short"]["metrics"],
-            "ms": cld["runs"]["cloud_deepseek_short"]["mean_single_call_ms"],
-            "hard_pos": cld["runs"]["cloud_deepseek_short"]["hard_pos_rate"],
-            "prec": cld["runs"]["cloud_deepseek_short"]["hard_precision"],
-            "f1": cld["runs"]["cloud_deepseek_short"]["hard_f1"],
-            "rel_std": cld["runs"]["cloud_deepseek_short"]["rel_std"],
-        },
-        "cloud_deepseek_full": {
-            "label": "DeepSeek-Flash\n(云端全量)",
-            "table_name": "云端 `DeepSeek-Flash`（全量三尺度）",
-            "metrics": cld["runs"]["cloud_deepseek_full"]["metrics"],
-            "ms": cld["runs"]["cloud_deepseek_full"]["mean_single_call_ms"],
-            "hard_pos": cld["runs"]["cloud_deepseek_full"]["hard_pos_rate"],
-            "prec": cld["runs"]["cloud_deepseek_full"]["hard_precision"],
-            "f1": cld["runs"]["cloud_deepseek_full"]["hard_f1"],
-            "rel_std": cld["runs"]["cloud_deepseek_full"]["rel_std"],
-        },
-        "mmoe_gru": {
-            "label": "GRU-Attn\nMMoE",
-            "table_name": "自研 `GRU-Attn 软门控 MMoE`（~0.4M 参数）",
-            "metrics": loc["models"]["mmoe_gru"],
-            "ms": loc["efficiency"]["mmoe_ms_per_sample"],
-            "rel_std": float(loc_df["mmoe_rel"].std()),
-        },
-        "lgbm_tuned": {
-            "label": "深度\nLightGBM",
-            "table_name": "自研 `深度多树 LightGBM`",
-            "metrics": loc["models"]["lgbm_tuned"],
-            "ms": loc["efficiency"]["lgbm_ms_per_sample"],
-            "rel_std": float(loc_df["lgbm_rel"].std()),
-        },
-        "hybrid_50_50": {
-            "label": "最终50/50\n互补融合",
-            "table_name": "**自研 `LightGBM + GRU-Attn MMoE` 融合**",
-            "metrics": loc["models"]["hybrid_50_50"],
-            "ms": loc["efficiency"]["hybrid_ms_per_sample"],
-            "hard_pos": loc["positivity_bias"]["hybrid_pred_mean_prob"],
-            "prec": loc["positivity_bias"]["hybrid_top_k_matched_precision"],
-            "f1": loc["positivity_bias"]["hybrid_top_k_matched_f1"],
-            "rel_std": loc["mean_collapse"]["hybrid_rel_std"],
-        },
+    # 参数量取自 05 最新落盘的模型，避免沿用旧版硬编码
+    try:
+        n_par = json.loads((OUT_RES / "mmoe_results.json").read_text(encoding="utf-8")).get("n_params_soft_gated_mmoe")
+    except (OSError, ValueError):
+        n_par = None
+    par_txt = f"（约 {n_par / 1e6:.2f}M 参数）" if n_par else ""
+
+    names = {
+        "local_short": (f"{loc_name}\n(端侧短)", f"端侧 `{loc_name}`（3天短上下文）"),
+        "local_full": (f"{loc_name}\n(端侧全量)", f"端侧 `{loc_name}`（全量三尺度）"),
+        "cloud_deepseek_short": ("DeepSeek-Flash\n(云端短)", "云端 `DeepSeek-Flash`（3天短上下文）"),
+        "cloud_deepseek_full": ("DeepSeek-Flash\n(云端全量)", "云端 `DeepSeek-Flash`（全量三尺度）"),
+        "heuristic_rt": ("强启发式\n近10条互动率", "强启发式（最近 10 条视频互动/深看率，不训练）"),
+        "mmoe_gru": ("GRU-Attn\nMMoE", f"自研 `GRU-Attn 软门控 MMoE`{par_txt}"),
+        "lgbm_tuned": ("深度\nLightGBM", "自研 `深度多树 LightGBM`"),
+        "hybrid_50_50": ("50/50\n融合", "**自研 `LightGBM + GRU-Attn MMoE` 50/50 融合**"),
+    }
+    ms = {
+        "local_short": loc["efficiency"]["llm_short_ms_per_sample_logit"],
+        "local_full": loc["efficiency"]["llm_full_ms_per_sample_json"],
+        "cloud_deepseek_short": cld["runs"]["cloud_deepseek_short"]["mean_single_call_ms"],
+        "cloud_deepseek_full": cld["runs"]["cloud_deepseek_full"]["mean_single_call_ms"],
+        "heuristic_rt": None,
+        "mmoe_gru": loc["efficiency"]["mmoe_ms_per_sample"],
+        "lgbm_tuned": loc["efficiency"]["lgbm_ms_per_sample"],
+        "hybrid_50_50": loc["efficiency"]["hybrid_ms_per_sample"],
+    }
+    json_valid = {
+        "local_short": loc["positivity_bias"].get("llm_short_json_valid_rate"),
+        "local_full": loc["positivity_bias"].get("llm_full_json_valid_rate"),
+        "cloud_deepseek_short": float(valid["cloud_deepseek_short"].mean()),
+        "cloud_deepseek_full": float(valid["cloud_deepseek_full"].mean()),
     }
 
+    unified_models = {}
+    for k, (pe, pdp, pr) in preds.items():
+        ev = evaluate_predictions(sl, pe, pdp, pr)
+        wu_ci = within_user_auc_ci(uids, ye, pe, n_boot=2000, seed=7)
+        rec = {
+            "label": names[k][0],
+            "table_name": names[k][1],
+            "metrics": ev,
+            "eng_within_user_auc_ci": [wu_ci["ci_low"], wu_ci["ci_high"]],
+            "ms": ms[k],
+            "precision_at_k_true": _precision_at_k(ye, pe, k_true),
+            "rel_std": float(np.std(pr)),
+            "rel_w1_to_true": float(wasserstein_distance(yr[yr >= 0], pr[yr >= 0])),
+            "eng_prob_n_unique": int(np.unique(np.round(pe, 6)).size),
+        }
+        if k in hard:
+            h = hard[k]
+            rec.update({
+                "json_valid_rate": json_valid[k],
+                "hard_pos_rate": float(h.mean()),
+                "prec": float(precision_score(ye, h, zero_division=0)),
+                "f1": float(f1_score(ye, h, zero_division=0)),
+                "hybrid_prec_at_same_k": _precision_at_k(ye, preds["hybrid_50_50"][0], int(h.sum())) if h.sum() > 0 else None,
+            })
+        unified_models[k] = rec
+
+    # LLM 无效 JSON 的行被填为固定兜底值，单独给出“只看有效行”的对比（专用模型在同一批行上重算）
+    valid_only = {}
+    for k, vm in valid.items():
+        sub = sl.loc[vm].reset_index(drop=True)
+        rec = {"n_valid": int(vm.sum()), "n_users_with_wu": None}
+        for mk in (k, "hybrid_50_50", "lgbm_tuned"):
+            pe, pdp, pr = (a[vm] for a in preds[mk])
+            ev = evaluate_predictions(sub, pe, pdp, pr)
+            rec[mk] = {m: ev[m] for m in ("eng_global_auc", "eng_within_user_auc", "eng_within_users", "eng_pr_auc", "deep_global_auc", "rel_nmae")}
+            rec[mk]["rel_std"] = float(np.std(pr))
+        rec["n_users_with_wu"] = rec[k]["eng_within_users"]
+        valid_only[k] = rec
+
+    # 融合模型 vs 各 LLM / 启发式 的配对检验（只有约 10 个用户能算用户内 AUC，置信区间很宽）
+    significance = {}
+    hy = preds["hybrid_50_50"]
+    for k in ("local_short", "local_full", "cloud_deepseek_short", "cloud_deepseek_full", "heuristic_rt", "lgbm_tuned", "mmoe_gru"):
+        significance[f"hybrid_minus_{k}"] = {
+            "eng_within_user_auc": paired_within_user_test(uids, ye, hy[0], preds[k][0], n_boot=2000, seed=3),
+            "eng_global_auc": cluster_bootstrap_metric_diff(uids, ye, hy[0], preds[k][0], "roc_auc", n_boot=1000, seed=4),
+            "eng_pr_auc": cluster_bootstrap_metric_diff(uids, ye, hy[0], preds[k][0], "pr_auc", n_boot=1000, seed=5),
+        }
+
     combined = {
-        "benchmark_slice": loc["benchmark_slice"],
+        "benchmark_slice": {**loc["benchmark_slice"], "n_users_with_within_user_auc": unified_models["hybrid_50_50"]["metrics"]["eng_within_users"]},
+        "notes": {
+            "recomputed": "专用模型（MMoE / LightGBM / 融合 / 启发式）的指标按 te_row_idx 用 04/05 最新落盘的测试集预测重算；LLM 预测沿用 08/08b 的原始推理结果。",
+            "prompt_counters": "LLM 提示词中的“点赞率 / 完播率 / 负反馈率”取自修正前的原始计数（含本人本次行为），专用模型已改用扣除本人行为后的计数，因此本对比对专用模型偏保守。",
+            "within_user_auc": "600 条切片里只有约 10 个用户同时有正负例且样本数≥20，用户内 AUC 的置信区间很宽，结论以 Global AUC / PR-AUC 与配对检验为准。",
+            "latency": "延迟口径不同：云端为单次 API 往返均值，端侧 LLM 为单条生成耗时，专用模型为批量推理均摊耗时；不宜直接换算“快多少倍”。",
+            "not_reported": "08b 原计划中的 SenseNova 对照未运行，未纳入任何结果。",
+        },
         "local_efficiency": loc["efficiency"],
-        "positivity_bias": loc["positivity_bias"],
+        "positivity_bias": {**loc["positivity_bias"], "true_positive_count": k_true},
         "mean_collapse": {
             **loc["mean_collapse"],
+            "hybrid_rel_mean": float(np.mean(hy[2])),
+            "hybrid_rel_std": float(np.std(hy[2])),
             "cloud_deepseek_short_rel_mean": cld["runs"]["cloud_deepseek_short"]["rel_mean"],
             "cloud_deepseek_short_rel_std": cld["runs"]["cloud_deepseek_short"]["rel_std"],
             "cloud_deepseek_full_rel_mean": cld["runs"]["cloud_deepseek_full"]["rel_mean"],
             "cloud_deepseek_full_rel_std": cld["runs"]["cloud_deepseek_full"]["rel_std"],
+            "cloud_deepseek_full_rel_std_valid_only": valid_only["cloud_deepseek_full"]["cloud_deepseek_full"]["rel_std"],
         },
         "cloud_runs": cld["runs"],
         "unified_models": unified_models,
-        "qualitative_cases": loc.get("qualitative_cases", []),
+        "valid_only": valid_only,
+        "significance": significance,
+        "qualitative_cases": _qualitative_cases(sl, preds, slice_meta["video_text"].tolist()),
     }
     with open(OUT_RES / "llm_benchmark_combined.json", "w", encoding="utf-8") as f:
         json.dump(combined, f, ensure_ascii=False, indent=2)
+    for k, r in unified_models.items():
+        m = r["metrics"]
+        print(f"  {k:22s} | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f} [{r['eng_within_user_auc_ci'][0]:.3f},{r['eng_within_user_auc_ci'][1]:.3f}], "
+              f"PR={m['eng_pr_auc']:.4f}, P@{k_true}={r['precision_at_k_true']:.3f}) | Deep={m['deep_global_auc']:.4f} | NMAE={m['rel_nmae']:.4f} | relStd={r['rel_std']:.3f}")
 
-    # Plot unified 2x2 publication-grade fig10
-    fig, axes = plt.subplots(2, 2, figsize=(16.8, 10.8), facecolor="white")
+    # ------------------------------------------------------------------ fig10（2x2）
+    order_a = ["local_short", "local_full", "cloud_deepseek_short", "cloud_deepseek_full", "heuristic_rt", "mmoe_gru", "lgbm_tuned", "hybrid_50_50"]
+    fig, axes = plt.subplots(2, 2, figsize=(17.5, 11.0), facecolor="white")
 
-    # Panel A: Symmetric 7-model multi-metric bar+NMAE comparison
+    # Panel A：AUC + NMAE（用户内 AUC 带 95% 置信区间）
     ax1 = axes[0, 0]
-    order_a = [
-        "local_short", "local_full",
-        "cloud_deepseek_short", "cloud_deepseek_full",
-        "mmoe_gru", "lgbm_tuned", "hybrid_50_50",
-    ]
     x = np.arange(len(order_a))
     w = 0.25
     e_gl = [unified_models[k]["metrics"]["eng_global_auc"] for k in order_a]
     d_gl = [unified_models[k]["metrics"]["deep_global_auc"] for k in order_a]
     e_wu = [unified_models[k]["metrics"]["eng_within_user_auc"] for k in order_a]
+    wu_err = np.array([[e_wu[i] - unified_models[k]["eng_within_user_auc_ci"][0], unified_models[k]["eng_within_user_auc_ci"][1] - e_wu[i]]
+                       for i, k in enumerate(order_a)]).T
     nmae = [unified_models[k]["metrics"]["rel_nmae"] for k in order_a]
-
-    b1 = ax1.bar(x - w, e_gl, width=w, color="#2563EB", alpha=0.88, label="显式互动 Global AUC（左轴）")
-    b2 = ax1.bar(x, d_gl, width=w, color="#10B981", alpha=0.88, label="深度观看 Global AUC（左轴）")
-    b3 = ax1.bar(x + w, e_wu, width=w, color="#F59E0B", alpha=0.88, label="显式互动 Within-User AUC（左轴）")
-    for bars in (b1, b2, b3):
-        for bar in bars:
-            h = bar.get_height()
-            ax1.text(bar.get_x() + bar.get_width()/2, h + 0.008, f"{h:.3f}",
-                     ha="center", va="bottom", fontsize=7.1, fontweight="bold", rotation=90)
+    ax1.bar(x - w, e_gl, width=w, color="#2563EB", alpha=0.88, label="显式互动 Global AUC")
+    ax1.bar(x, d_gl, width=w, color="#10B981", alpha=0.88, label="深度观看 Global AUC")
+    ax1.bar(x + w, e_wu, width=w, color="#F59E0B", alpha=0.88, yerr=wu_err, capsize=2.5, ecolor="#78350F",
+            label=f"显式互动 Within-User AUC（95% CI，{unified_models['hybrid_50_50']['metrics']['eng_within_users']} 个用户）")
+    ax1_r = ax1.twinx()
+    for xi in range(len(order_a)):
+        # 柱顶数值画在右轴图层（位于 NMAE 折线之上，避免被折线压住），坐标仍按左轴数据定位
+        for xv, yv in ((xi - w, e_gl[xi]), (xi, d_gl[xi])):
+            ax1_r.text(xv, yv + 0.008, f"{yv:.3f}", transform=ax1.transData, ha="center", va="bottom", fontsize=6.8,
+                       rotation=90, zorder=12, bbox=dict(boxstyle="round,pad=0.05", fc="white", ec="none", alpha=0.75))
     ax1.axhline(0.50, color="#94A3B8", ls=":", lw=1.1)
     ax1.set_xticks(x)
-    ax1.set_xticklabels([unified_models[k]["label"] for k in order_a], fontsize=8.3)
+    ax1.set_xticklabels([unified_models[k]["label"] for k in order_a], fontsize=7.8)
     ax1.set_ylabel("AUC（越高越好）", fontsize=10.0)
-    ax1.set_ylim(0.40, 1.05)
+    ax1.set_ylim(0.30, 1.08)
     ax1.grid(axis="y", ls="--", alpha=0.32)
     ax1.spines["top"].set_visible(False)
-
-    ax1_r = ax1.twinx()
-    ax1_r.plot(x, nmae, color="#DC2626", marker="D", lw=2.2, ms=6.4, zorder=10, label="连续时长 NMAE（右轴，越低越好）")
+    ax1_r.plot(x, nmae, color="#DC2626", marker="D", lw=2.0, ms=6.0, zorder=10, label="连续时长 NMAE（右轴，越低越好）")
     for xi, nv in enumerate(nmae):
-        dy_off = 0.014 if xi < 4 else -0.013
-        va_s = "bottom" if xi < 4 else "top"
-        ax1_r.text(xi, nv + dy_off, f"{nv:.3f}", ha="center", va=va_s, fontsize=7.6, color="#B91C1C", fontweight="bold",
+        ax1_r.text(xi, nv + 0.01, f"{nv:.3f}", ha="center", va="bottom", fontsize=7.2, color="#B91C1C", fontweight="bold", zorder=11,
                    bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="#FECACA", alpha=0.92))
     ax1_r.set_ylabel("连续相对时长 NMAE（越低越好）", color="#B91C1C", fontsize=9.8)
     ax1_r.tick_params(axis="y", labelcolor="#B91C1C")
-    ax1_r.set_ylim(0.050, max(nmae) + 0.042)
+    ax1_r.set_ylim(0.0, max(nmae) + 0.08)
     ax1_r.spines["top"].set_visible(False)
     h1, l1 = ax1.get_legend_handles_labels()
     h2, l2 = ax1_r.get_legend_handles_labels()
-    ax1.legend(h1 + h2, l1 + l2, loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2, fontsize=7.9, frameon=True)
-    ax1.set_title("(A) 端侧 7B + 云端 DeepSeek-Flash vs 专用模型：600 条同口径终考对比", fontsize=10.9, fontweight="bold", loc="left", pad=10)
+    ax1.legend(h1 + h2, l1 + l2, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2, fontsize=7.8, frameon=True)
+    ax1.set_title(f"(A) 同一 600 条（{loc['benchmark_slice']['n_users']} 个用户）上的 LLM vs 专用模型", fontsize=10.9, fontweight="bold", loc="left", pad=10)
 
-    # Panel B: Hard-Label Calibration Bias & Precision/F1 Comparison
+    # Panel B：同 K 精确率（K = 真实正例数），并在标签里给出 LLM 硬判正例占比
     ax2 = axes[0, 1]
-    true_rate = loc["benchmark_slice"]["true_engage_rate"] * 100
-    pb_keys = ["local_short", "local_full", "cloud_deepseek_short", "cloud_deepseek_full", "hybrid_50_50"]
-    cats_b = ["真实自然\n基础率", f"{loc_name}\n(端侧短)", f"{loc_name}\n(端侧全量)", "DeepSeek\nFlash(短)", "DeepSeek\nFlash(全量)", "自研50/50\n融合(同K)"]
-    pos_vals = [true_rate] + [unified_models[k]["hard_pos"] * 100 for k in pb_keys]
-    prec_vals = [100.0] + [unified_models[k]["prec"] * 100 for k in pb_keys]
-    xb = np.arange(len(cats_b))
-    wb = 0.36
-    bcols = ["#0F172A", "#F97316", "#EF4444", "#F59E0B", "#B91C1C", "#2563EB"]
-    br = ax2.bar(xb - wb/2, pos_vals, width=wb, color=bcols, alpha=0.90, label="预测/真实互动占比 (%)")
-    for bar, v in zip(br, pos_vals):
-        ax2.text(bar.get_x() + bar.get_width()/2, v + 1.2, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.9, fontweight="bold")
-    bp = ax2.bar(xb[1:] + wb/2, prec_vals[1:], width=wb, color="#10B981", alpha=0.88, label="预测正例真实精确率 Precision (%)")
-    for bar, v in zip(bp, prec_vals[1:]):
-        ax2.text(bar.get_x() + bar.get_width()/2, v + 1.2, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color="#065F46")
-    ax2.axhline(true_rate, color="#0F172A", ls="--", lw=1.2, alpha=0.6)
-    ax2.set_xticks(xb)
-    ax2.set_xticklabels(cats_b, fontsize=8.3)
-    ax2.set_ylabel("百分比 (%)", fontsize=10.0)
-    ax2.set_ylim(0, max(max(pos_vals), max(prec_vals[1:])) + 18)
+    pk = [unified_models[k]["precision_at_k_true"] * 100 for k in order_a]
+    cols_b = ["#F97316", "#EF4444", "#F59E0B", "#B91C1C", "#64748B", "#7C3AED", "#10B981", "#2563EB"]
+    bars = ax2.bar(x, pk, color=cols_b, alpha=0.9)
+    for bar, v in zip(bars, pk):
+        ax2.text(bar.get_x() + bar.get_width() / 2, v + 1.0, f"{v:.1f}%", ha="center", va="bottom", fontsize=8.0, fontweight="bold")
+    base = ye.mean() * 100
+    ax2.axhline(base, color="#0F172A", ls="--", lw=1.2, alpha=0.6)
+    ax2.text(len(order_a) - 0.5, base + 1.0, f"随机基线 {base:.1f}%", ha="right", va="bottom", fontsize=8.0)
+    lbl_b = []
+    for k in order_a:
+        lab = unified_models[k]["label"]
+        if "hard_pos_rate" in unified_models[k]:
+            lab += f"\n硬判正例 {unified_models[k]['hard_pos_rate']*100:.1f}%"
+        lbl_b.append(lab)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(lbl_b, fontsize=7.6)
+    ax2.set_ylabel(f"Precision@{k_true}（%）", fontsize=10.0)
+    ax2.set_ylim(0, max(pk) + 15)
     ax2.grid(axis="y", ls="--", alpha=0.32)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
-    ax2.legend(loc="upper left", fontsize=8.2, frameon=True)
-    ax2.set_title("(B) 大模型硬判校准偏差与精确率对比（过度保守/失准 vs 自研融合）", fontsize=10.8, fontweight="bold", loc="left", pad=10)
+    ax2.set_title(f"(B) 同 K 精确率：各模型按概率取前 {k_true} 条（= 真实正例数）的命中率", fontsize=10.8, fontweight="bold", loc="left", pad=10)
 
-    # Panel C: Mean-Collapse Histogram
+    # Panel C：相对时长预测分布（DeepSeek 只画有效 JSON 行，避免兜底值造成假峰）
     ax3 = axes[1, 0]
     bins = np.linspace(0.0, 1.0, 21)
-    y_true_r = loc_df["y_rel_ratio"].values
-    p_hyb_r = loc_df["hybrid_rel"].values
-    p_loc_r = loc_df["llm_full_rel"].values
-    p_ds_r = cld_df["cloud_deepseek_full_rel"].values
-
-    ax3.hist(y_true_r, bins=bins, density=True, color="#CBD5E1", edgecolor="#64748B", alpha=0.50,
-             label=f"真实相对时长（双峰分布, std={np.std(y_true_r):.3f}）")
-    edges = bins
-    centers = 0.5 * (edges[:-1] + edges[1:])
+    centers = 0.5 * (bins[:-1] + bins[1:])
+    vr = yr >= 0
+    ax3.hist(yr[vr], bins=bins, density=True, color="#CBD5E1", edgecolor="#64748B", alpha=0.5, label=f"真实相对时长（std={np.std(yr[vr]):.3f}）")
+    vd = valid["cloud_deepseek_full"]
     for arr, col, mk, lbl in [
-        (p_hyb_r, "#2563EB", "o", f"自研 50/50 融合（贴合变化, std={np.std(p_hyb_r):.3f}）"),
-        (p_loc_r, "#EF4444", "^", f"端侧 {loc_name}（坍缩, std={np.std(p_loc_r):.3f}）"),
-        (p_ds_r, "#7C3AED", "s", f"云端 DeepSeek-Flash（坍缩, std={np.std(p_ds_r):.3f}）"),
+        (hy[2][vr], "#2563EB", "o", "50/50 融合"),
+        (preds["local_full"][2][vr], "#EF4444", "^", f"端侧 {loc_name}（全量）"),
+        (preds["cloud_deepseek_full"][2][vr & vd], "#7C3AED", "s", "云端 DeepSeek-Flash（全量，仅有效 JSON 行）"),
     ]:
         hh, _ = np.histogram(arr, bins=bins, density=True)
-        ax3.plot(centers, hh, marker=mk, ms=4.2, lw=2.2, color=col, label=lbl)
+        ax3.plot(centers, hh, marker=mk, ms=4.0, lw=2.0, color=col,
+                 label=f"{lbl}：std={np.std(arr):.3f}，W1={wasserstein_distance(yr[vr], arr):.3f}")
     ax3.set_xlabel("归一化相对观看比例 rel_ratio（0=秒划, 0.5=1倍完播, 1.0=重看2倍）", fontsize=9.6)
     ax3.set_ylabel("概率密度", fontsize=10.0)
     ax3.grid(True, ls="--", alpha=0.32)
     ax3.spines["top"].set_visible(False)
     ax3.spines["right"].set_visible(False)
-    ax3.legend(loc="upper right", fontsize=8.0, frameon=True)
-    ax3.set_title("(C) 复现原论文“连续时长均值坍缩”：LLM 预测分布集中扎堆", fontsize=10.9, fontweight="bold", loc="left", pad=10)
+    ax3.legend(loc="upper right", fontsize=7.8, frameon=True)
+    ax3.set_title("(C) 连续相对时长的预测分布 vs 真实分布（W1 = Wasserstein 距离，越小越接近）", fontsize=10.6, fontweight="bold", loc="left", pad=10)
 
-    # Panel D: Pareto Speed vs Within-User AUC
+    # Panel D：延迟 vs 用户内 AUC（口径不同，只作量级参考）
     ax4 = axes[1, 1]
-    q7_full_ms = unified_models["local_full"].get("ms_json", unified_models["local_full"]["ms"])
-    pts = [
-        (f"端侧 {loc_name} (短)", unified_models["local_short"]["ms"], unified_models["local_short"]["metrics"]["eng_within_user_auc"], "#F97316", "s", 160, (-14, -26, "right")),
-        (f"端侧 {loc_name} (全量JSON)", q7_full_ms, unified_models["local_full"]["metrics"]["eng_within_user_auc"], "#EF4444", "s", 160, (-14, 18, "right")),
-        ("DeepSeek-Flash (短)", unified_models["cloud_deepseek_short"]["ms"], unified_models["cloud_deepseek_short"]["metrics"]["eng_within_user_auc"], "#F59E0B", "D", 150, (-14, -20, "right")),
-        ("DeepSeek-Flash (全量)", unified_models["cloud_deepseek_full"]["ms"], unified_models["cloud_deepseek_full"]["metrics"]["eng_within_user_auc"], "#991B1B", "D", 160, (-14, 6, "right")),
-        ("GRU-Attn MMoE (0.49M)", unified_models["mmoe_gru"]["ms"], unified_models["mmoe_gru"]["metrics"]["eng_within_user_auc"], "#7C3AED", "o", 170, (12, -32, "left")),
-        ("深度 LightGBM", unified_models["lgbm_tuned"]["ms"], unified_models["lgbm_tuned"]["metrics"]["eng_within_user_auc"], "#10B981", "^", 180, (10, 18, "left")),
-        ("最终 50/50 融合", unified_models["hybrid_50_50"]["ms"], unified_models["hybrid_50_50"]["metrics"]["eng_within_user_auc"], "#2563EB", "*", 300, (55, -2, "left")),
-    ]
-    for pname, ms, wu, col, mk, sz, (dx, dy, ha) in pts:
-        ax4.scatter([ms], [wu], color=col, marker=mk, s=sz, zorder=6, edgecolors="white", linewidths=1.0)
-        ax4.annotate(
-            f"{pname}\n({ms:.2f}ms, WU={wu:.3f})",
-            xy=(ms, wu),
-            xytext=(dx, dy),
-            textcoords="offset points",
-            ha=ha,
-            fontsize=7.8,
-            fontweight="bold",
-            color=col,
-            arrowprops=dict(arrowstyle="-", color=col, lw=0.9, alpha=0.65),
-            bbox=dict(boxstyle="round,pad=0.14", fc="white", ec=col, alpha=0.90),
-        )
+    pts = [k for k in order_a if ms[k] is not None]
+    pcol = dict(zip(order_a, cols_b))
+    spec = [k for k in pts if ms[k] < 1.0]  # 毫秒以下的专用模型挤在一起，标签竖排到簇右侧并用引线连接
+    for k in pts:
+        wu = unified_models[k]["metrics"]["eng_within_user_auc"]
+        lo, hi = unified_models[k]["eng_within_user_auc_ci"]
+        ax4.errorbar([ms[k]], [wu], yerr=[[wu - lo], [hi - wu]], fmt="o", color=pcol[k], ms=9, capsize=3, zorder=6)
+        name = unified_models[k]['label'].replace(chr(10), ' ')
+        if k in spec:
+            ty = 0.915 - 0.045 * spec.index(k)
+            ax4.annotate(f"{name}（{ms[k]:.2g} ms，WU={wu:.3f}）", xy=(ms[k], wu), xytext=(0.15, ty), textcoords="data",
+                         ha="left", va="center", fontsize=7.4, color=pcol[k], fontweight="bold",
+                         arrowprops=dict(arrowstyle="-", color=pcol[k], lw=0.8, alpha=0.7))
+        elif k.startswith("cloud"):
+            ax4.annotate(f"{name}\n({ms[k]:.2g} ms, WU={wu:.3f})", xy=(ms[k], wu), xytext=(10, -4), textcoords="offset points",
+                         ha="left", va="center", fontsize=7.4, color=pcol[k], fontweight="bold")
+        else:
+            ax4.annotate(f"{name}\n({ms[k]:.2g} ms, WU={wu:.3f})", xy=(ms[k], wu), xytext=(-10, 4), textcoords="offset points",
+                         ha="right", va="center", fontsize=7.4, color=pcol[k], fontweight="bold")
     ax4.set_xscale("log")
-    ax4.set_xlabel("单条样本推理延迟（ms/sample，对数坐标，越靠左越快）", fontsize=9.6)
-    ax4.set_ylabel("显式互动 Within-User AUC（越靠上越懂单个人）", fontsize=9.8)
-    all_ms = [p[1] for p in pts]
-    all_wu = [p[2] for p in pts]
-    ax4.set_xlim(min(all_ms) * 0.35, max(all_ms) * 2.8)
-    ax4.set_ylim(min(all_wu) - 0.065, max(all_wu) + 0.065)
+    ax4.set_xlim(min(ms[k] for k in pts) / 2.5, max(ms[k] for k in pts) * 60)  # 右侧留白给云端标签
+    ax4.set_xlabel("单条推理耗时（ms/sample，对数坐标；云端=API 往返，专用模型=批量均摊）", fontsize=9.4)
+    ax4.set_ylabel("显式互动 Within-User AUC（95% CI）", fontsize=9.8)
     ax4.grid(True, which="both", ls="--", alpha=0.30)
     ax4.spines["top"].set_visible(False)
     ax4.spines["right"].set_visible(False)
-    sp = unified_models["cloud_deepseek_full"]["ms"] / max(unified_models["hybrid_50_50"]["ms"], 1e-6)
-    ax4.set_title(f"(D) 效率-精度帕累托对比：自研融合比云端 DeepSeek-Flash 快 {sp:,.0f} 倍", fontsize=10.8, fontweight="bold", loc="left", pad=10)
+    ax4.set_title("(D) 推理耗时与用户内排序能力（耗时口径不同，仅作量级参考）", fontsize=10.8, fontweight="bold", loc="left", pad=10)
 
-    fig.suptitle(f"图 10：端侧 ({loc_name}) + 云端旗舰 (DeepSeek-Flash) vs 自研三尺度融合（600 条同口径终考对比）",
+    fig.suptitle(f"图 10：端侧 {loc_name} / 云端 DeepSeek-Flash vs 专用模型（同一 600 条 11 月测试样本）",
                  fontsize=13.5, fontweight="bold", y=0.995)
     fig.tight_layout(rect=[0, 0, 1, 0.96])
     fig.savefig(OUT_FIG / "fig10_llm_vs_specialized_benchmark.png", bbox_inches="tight")
     plt.close(fig)
-    print(f"[08b] Merged local + cloud results into llm_benchmark_combined.json & fig10_llm_vs_specialized_benchmark.png!")
+    print("[08b] Merged local + cloud results into llm_benchmark_combined.json & fig10_llm_vs_specialized_benchmark.png")
     return True
 
 

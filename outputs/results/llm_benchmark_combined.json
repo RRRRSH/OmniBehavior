@@ -3,7 +3,15 @@
     "n_samples": 600,
     "n_users": 20,
     "true_engage_rate": 0.09166666666666666,
-    "true_deep10_rate": 0.485
+    "true_deep10_rate": 0.485,
+    "n_users_with_within_user_auc": 10
+  },
+  "notes": {
+    "recomputed": "专用模型（MMoE / LightGBM / 融合 / 启发式）的指标按 te_row_idx 用 04/05 最新落盘的测试集预测重算；LLM 预测沿用 08/08b 的原始推理结果。",
+    "prompt_counters": "LLM 提示词中的“点赞率 / 完播率 / 负反馈率”取自修正前的原始计数（含本人本次行为），专用模型已改用扣除本人行为后的计数，因此本对比对专用模型偏保守。",
+    "within_user_auc": "600 条切片里只有约 10 个用户同时有正负例且样本数≥20，用户内 AUC 的置信区间很宽，结论以 Global AUC / PR-AUC 与配对检验为准。",
+    "latency": "延迟口径不同：云端为单次 API 往返均值，端侧 LLM 为单条生成耗时，专用模型为批量推理均摊耗时；不宜直接换算“快多少倍”。",
+    "not_reported": "08b 原计划中的 SenseNova 对照未运行，未纳入任何结果。"
   },
   "local_efficiency": {
     "llm_model_name": "Qwen/Qwen2.5-7B-Instruct",
@@ -39,14 +47,15 @@
     "llm_full_hard_precision": 0.0,
     "llm_full_hard_recall": 0.0,
     "llm_full_hard_f1": 0.0,
-    "llm_full_deep_hard_pos_rate": 0.545
+    "llm_full_deep_hard_pos_rate": 0.545,
+    "true_positive_count": 55
   },
   "mean_collapse": {
     "true_rel_mean": 0.24108228523128977,
     "true_rel_std": 0.27704163865857606,
     "true_rel_iqr": 0.4801923078484833,
-    "hybrid_rel_mean": 0.21020347311136553,
-    "hybrid_rel_std": 0.20265508325902626,
+    "hybrid_rel_mean": 0.20456213680872073,
+    "hybrid_rel_std": 0.20052462798852047,
     "hybrid_rel_iqr": 0.3411384073196727,
     "llm_short_rel_mean": 0.5375966666666666,
     "llm_short_rel_std": 0.1352263435462517,
@@ -57,7 +66,8 @@
     "cloud_deepseek_short_rel_mean": 0.31565,
     "cloud_deepseek_short_rel_std": 0.14836748576872674,
     "cloud_deepseek_full_rel_mean": 0.29675,
-    "cloud_deepseek_full_rel_std": 0.15706984911178848
+    "cloud_deepseek_full_rel_std": 0.15706984911178848,
+    "cloud_deepseek_full_rel_std_valid_only": 0.17541732609250527
   },
   "cloud_runs": {
     "cloud_deepseek_short": {
@@ -149,24 +159,41 @@
         "eng_pr_auc": 0.21138185848227464,
         "eng_within_user_auc": 0.5598021384479718,
         "eng_within_users": 10,
+        "eng_gauc_weighted": 0.5598021384479718,
         "eng_brier": 0.08908836833216598,
         "deep_global_auc": 0.6370010787486515,
         "deep_pr_auc": 0.5888251857341599,
         "deep_within_user_auc": 0.5955228811099749,
         "deep_within_users": 20,
+        "deep_gauc_weighted": 0.5955228811099749,
         "deep_brier": 0.3926579814312578,
         "deep_acc_05": 0.5283333333333333,
         "rel_nmae": 0.3641745684914415,
         "rel_spearman": 0.08718448836388497,
         "rel_within_user_spearman": 0.055544604016750564,
-        "rel_within_users": 20
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.5977123205741627,
+        "eng_pr_auc_norepeat": 0.1455064170724345,
+        "eng_within_user_auc_norepeat": 0.5164480085132259,
+        "deep_global_auc_norepeat": 0.650984901509849,
+        "deep_within_user_auc_norepeat": 0.605459591871908,
+        "rel_nmae_norepeat": 0.3627762826553352
       },
+      "eng_within_user_auc_ci": [
+        0.45049782297178126,
+        0.6404024057539682
+      ],
       "ms": 478.13698728879297,
-      "ms_json": 478.13698728879297,
-      "hard_pos": 0.0,
+      "precision_at_k_true": 0.2909090909090909,
+      "rel_std": 0.1352263435462517,
+      "rel_w1_to_true": 0.30767421123471117,
+      "eng_prob_n_unique": 336,
+      "json_valid_rate": 1.0,
+      "hard_pos_rate": 0.0,
       "prec": 0.0,
       "f1": 0.0,
-      "rel_std": 0.1352263435462517
+      "hybrid_prec_at_same_k": null
     },
     "local_full": {
       "label": "Qwen2.5-7B\n(端侧全量)",
@@ -177,24 +204,41 @@
         "eng_pr_auc": 0.3404338491893235,
         "eng_within_user_auc": 0.705869708994709,
         "eng_within_users": 10,
+        "eng_gauc_weighted": 0.7058697089947091,
         "eng_brier": 0.08293961355123626,
         "deep_global_auc": 0.6511026590598205,
         "deep_pr_auc": 0.6056608635076821,
         "deep_within_user_auc": 0.615347415970539,
         "deep_within_users": 20,
+        "deep_gauc_weighted": 0.6153474159705391,
         "deep_brier": 0.426330790466452,
         "deep_acc_05": 0.545,
         "rel_nmae": 0.24468814068840194,
         "rel_spearman": 0.20370711853702134,
         "rel_within_user_spearman": 0.160289794223641,
-        "rel_within_users": 20
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.7506230063795853,
+        "eng_pr_auc_norepeat": 0.2668288616596561,
+        "eng_within_user_auc_norepeat": 0.6783447912795739,
+        "deep_global_auc_norepeat": 0.6621587841215878,
+        "deep_within_user_auc_norepeat": 0.6220854068095362,
+        "rel_nmae_norepeat": 0.2381980203816259
       },
-      "ms": 12588.073854049046,
-      "ms_json": 2356.9321624437966,
-      "hard_pos": 0.0,
+      "eng_within_user_auc_ci": [
+        0.6302310681216932,
+        0.7800644841269843
+      ],
+      "ms": 2356.9321624437966,
+      "precision_at_k_true": 0.32727272727272727,
+      "rel_std": 0.2035720176961679,
+      "rel_w1_to_true": 0.16580761042243491,
+      "eng_prob_n_unique": 339,
+      "json_valid_rate": 0.8633333333333333,
+      "hard_pos_rate": 0.0,
       "prec": 0.0,
       "f1": 0.0,
-      "rel_std": 0.2035720176961679
+      "hybrid_prec_at_same_k": null
     },
     "cloud_deepseek_short": {
       "label": "DeepSeek-Flash\n(云端短)",
@@ -205,23 +249,41 @@
         "eng_pr_auc": 0.23322877881170212,
         "eng_within_user_auc": 0.5031057098765432,
         "eng_within_users": 10,
+        "eng_gauc_weighted": 0.5031057098765431,
         "eng_brier": 0.08291812833333334,
         "deep_global_auc": 0.5919438605856383,
         "deep_pr_auc": 0.5694309351971543,
         "deep_within_user_auc": 0.5493712016777226,
         "deep_within_users": 20,
+        "deep_gauc_weighted": 0.5493712016777227,
         "deep_brier": 0.2509554066666667,
         "deep_acc_05": 0.5433333333333333,
         "rel_nmae": 0.24052008478362116,
         "rel_spearman": 0.2948816192738976,
         "rel_within_user_spearman": 0.23142842783788214,
-        "rel_within_users": 20
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.7158094098883572,
+        "eng_pr_auc_norepeat": 0.19606536259688379,
+        "eng_within_user_auc_norepeat": 0.46273031316509583,
+        "deep_global_auc_norepeat": 0.5960403959604039,
+        "deep_within_user_auc_norepeat": 0.5496116009395517,
+        "rel_nmae_norepeat": 0.23985441146321373
       },
+      "eng_within_user_auc_ci": [
+        0.4177022707231041,
+        0.5787767994929454
+      ],
       "ms": 3065.6756126880646,
-      "hard_pos": 0.025,
+      "precision_at_k_true": 0.3090909090909091,
+      "rel_std": 0.14836748576872674,
+      "rel_w1_to_true": 0.1566093690972154,
+      "eng_prob_n_unique": 24,
+      "json_valid_rate": 0.8033333333333333,
+      "hard_pos_rate": 0.025,
       "prec": 0.4,
       "f1": 0.17142857142857143,
-      "rel_std": 0.14836748576872674
+      "hybrid_prec_at_same_k": 0.7333333333333333
     },
     "cloud_deepseek_full": {
       "label": "DeepSeek-Flash\n(云端全量)",
@@ -232,126 +294,604 @@
         "eng_pr_auc": 0.4328550074923874,
         "eng_within_user_auc": 0.645954585537919,
         "eng_within_users": 10,
+        "eng_gauc_weighted": 0.645954585537919,
         "eng_brier": 0.06910322500000333,
         "deep_global_auc": 0.643028725853268,
         "deep_pr_auc": 0.6236458120409564,
         "deep_within_user_auc": 0.6042227864706387,
         "deep_within_users": 20,
+        "deep_gauc_weighted": 0.6042227864706387,
         "deep_brier": 0.2385941816666667,
         "deep_acc_05": 0.59,
         "rel_nmae": 0.22519763255771247,
         "rel_spearman": 0.34239952882001445,
         "rel_within_user_spearman": 0.2931215416227329,
-        "rel_within_users": 20
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.8157147129186603,
+        "eng_pr_auc_norepeat": 0.4081747068401613,
+        "eng_within_user_auc_norepeat": 0.6453341425080555,
+        "deep_global_auc_norepeat": 0.6510161483851615,
+        "deep_within_user_auc_norepeat": 0.6134441724154186,
+        "rel_nmae_norepeat": 0.22286152087838157
       },
+      "eng_within_user_auc_ci": [
+        0.5254684744268079,
+        0.7527907297178129
+      ],
       "ms": 3754.7825407981873,
-      "hard_pos": 0.051666666666666666,
+      "precision_at_k_true": 0.4,
+      "rel_std": 0.15706984911178848,
+      "rel_w1_to_true": 0.1454760357638821,
+      "eng_prob_n_unique": 29,
+      "json_valid_rate": 0.775,
+      "hard_pos_rate": 0.051666666666666666,
       "prec": 0.5806451612903226,
       "f1": 0.4186046511627907,
-      "rel_std": 0.15706984911178848
+      "hybrid_prec_at_same_k": 0.8064516129032258
+    },
+    "heuristic_rt": {
+      "label": "强启发式\n近10条互动率",
+      "table_name": "强启发式（最近 10 条视频互动/深看率，不训练）",
+      "metrics": {
+        "n_samples": 600,
+        "eng_global_auc": 0.8355462885738116,
+        "eng_pr_auc": 0.40430368754432927,
+        "eng_within_user_auc": 0.6740437610229277,
+        "eng_within_users": 10,
+        "eng_gauc_weighted": 0.6740437610229276,
+        "eng_brier": 0.06629996676074064,
+        "deep_global_auc": 0.7142539396568022,
+        "deep_pr_auc": 0.6813555691449126,
+        "deep_within_user_auc": 0.654371319231594,
+        "deep_within_users": 20,
+        "deep_gauc_weighted": 0.654371319231594,
+        "deep_brier": 0.2224666464149638,
+        "deep_acc_05": 0.6666666666666666,
+        "rel_nmae": 0.18203726698595954,
+        "rel_spearman": 0.5191813363202986,
+        "rel_within_user_spearman": 0.45081966768218995,
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.8109051036682616,
+        "eng_pr_auc_norepeat": 0.327126214229114,
+        "eng_within_user_auc_norepeat": 0.6218230260078087,
+        "deep_global_auc_norepeat": 0.7245025497450255,
+        "deep_within_user_auc_norepeat": 0.6592013841471853,
+        "rel_nmae_norepeat": 0.17943478506311442
+      },
+      "eng_within_user_auc_ci": [
+        0.6236931630291005,
+        0.7161324680335096
+      ],
+      "ms": null,
+      "precision_at_k_true": 0.45454545454545453,
+      "rel_std": 0.2448282046161986,
+      "rel_w1_to_true": 0.05773822991672204,
+      "eng_prob_n_unique": 11
     },
     "mmoe_gru": {
       "label": "GRU-Attn\nMMoE",
-      "table_name": "自研 `GRU-Attn 软门控 MMoE`（~0.4M 参数）",
+      "table_name": "自研 `GRU-Attn 软门控 MMoE`（约 0.48M 参数）",
       "metrics": {
         "n_samples": 600,
-        "eng_global_auc": 0.9232693911592993,
-        "eng_pr_auc": 0.6736071172610854,
-        "eng_within_user_auc": 0.8227072310405642,
+        "eng_global_auc": 0.9235029190992494,
+        "eng_pr_auc": 0.6435549418426845,
+        "eng_within_user_auc": 0.8444003527336861,
         "eng_within_users": 10,
-        "eng_brier": 0.04663233602746739,
-        "deep_global_auc": 0.7915679667256086,
-        "deep_pr_auc": 0.7726710205496437,
-        "deep_within_user_auc": 0.7473476263545537,
+        "eng_gauc_weighted": 0.8444003527336862,
+        "eng_brier": 0.04975096280729615,
+        "deep_global_auc": 0.7878535126057897,
+        "deep_pr_auc": 0.7725024381917344,
+        "deep_within_user_auc": 0.7417931503710141,
         "deep_within_users": 20,
-        "deep_brier": 0.1862246020804471,
-        "deep_acc_05": 0.7183333333333334,
-        "rel_nmae": 0.14798573417201016,
-        "rel_spearman": 0.6102461375795349,
-        "rel_within_user_spearman": 0.5380983679872848,
-        "rel_within_users": 20
+        "deep_gauc_weighted": 0.7417931503710142,
+        "deep_brier": 0.1873382951155927,
+        "deep_acc_05": 0.7066666666666667,
+        "rel_nmae": 0.14817462193469205,
+        "rel_spearman": 0.6136002983913681,
+        "rel_within_user_spearman": 0.5404334210557697,
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.9243421052631579,
+        "eng_pr_auc_norepeat": 0.6264269349136098,
+        "eng_within_user_auc_norepeat": 0.8479609118739553,
+        "deep_global_auc_norepeat": 0.7980951904809519,
+        "deep_within_user_auc_norepeat": 0.7487260887167815,
+        "rel_nmae_norepeat": 0.14681347945496084
       },
+      "eng_within_user_auc_ci": [
+        0.7702907297178132,
+        0.9084592702821869
+      ],
       "ms": 0.01385400692621867,
-      "rel_std": 0.2159048616886139
+      "precision_at_k_true": 0.6181818181818182,
+      "rel_std": 0.21232340748402068,
+      "rel_w1_to_true": 0.04651008621479074,
+      "eng_prob_n_unique": 589
     },
     "lgbm_tuned": {
       "label": "深度\nLightGBM",
       "table_name": "自研 `深度多树 LightGBM`",
       "metrics": {
         "n_samples": 600,
-        "eng_global_auc": 0.9288073394495413,
-        "eng_pr_auc": 0.6617309140681473,
-        "eng_within_user_auc": 0.8442184744268078,
+        "eng_global_auc": 0.9172643869891576,
+        "eng_pr_auc": 0.6400517941636696,
+        "eng_within_user_auc": 0.8374669312169312,
         "eng_within_users": 10,
-        "eng_brier": 0.047497120088476945,
-        "deep_global_auc": 0.7979626107941592,
-        "deep_pr_auc": 0.7805720244304979,
-        "deep_within_user_auc": 0.7503253801581974,
+        "eng_gauc_weighted": 0.8374669312169313,
+        "eng_brier": 0.05024031526729521,
+        "deep_global_auc": 0.7947819704400627,
+        "deep_pr_auc": 0.7764766162014289,
+        "deep_within_user_auc": 0.753559904803945,
         "deep_within_users": 20,
-        "deep_brier": 0.18297281150434877,
+        "deep_gauc_weighted": 0.7535599048039452,
+        "deep_brier": 0.18439025116777047,
         "deep_acc_05": 0.7183333333333334,
-        "rel_nmae": 0.14750081190238096,
-        "rel_spearman": 0.6221574746414325,
-        "rel_within_user_spearman": 0.551357004218872,
-        "rel_within_users": 20
+        "rel_nmae": 0.1484424696041204,
+        "rel_spearman": 0.6151262202616554,
+        "rel_within_user_spearman": 0.5432423040945613,
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.9218002392344498,
+        "eng_pr_auc_norepeat": 0.6178086167167709,
+        "eng_within_user_auc_norepeat": 0.832836692293214,
+        "deep_global_auc_norepeat": 0.8042070792920708,
+        "deep_within_user_auc_norepeat": 0.7561715332175278,
+        "rel_nmae_norepeat": 0.14631710102188147
       },
+      "eng_within_user_auc_ci": [
+        0.7529712301587301,
+        0.907712466931217
+      ],
       "ms": 0.02253007888793945,
-      "rel_std": 0.1949112148600115
+      "precision_at_k_true": 0.5818181818181818,
+      "rel_std": 0.1941535112956781,
+      "rel_w1_to_true": 0.06162541084192137,
+      "eng_prob_n_unique": 597
     },
     "hybrid_50_50": {
-      "label": "最终50/50\n互补融合",
-      "table_name": "**自研 `LightGBM + GRU-Attn MMoE` 融合**",
+      "label": "50/50\n融合",
+      "table_name": "**自研 `LightGBM + GRU-Attn MMoE` 50/50 融合**",
       "metrics": {
         "n_samples": 600,
-        "eng_global_auc": 0.9290742285237698,
-        "eng_pr_auc": 0.6698851078568502,
-        "eng_within_user_auc": 0.8358961640211641,
+        "eng_global_auc": 0.9234695579649708,
+        "eng_pr_auc": 0.6540271321577498,
+        "eng_within_user_auc": 0.8454420194003527,
         "eng_within_users": 10,
-        "eng_brier": 0.046391834367441404,
-        "deep_global_auc": 0.7976289771905827,
-        "deep_pr_auc": 0.7813520662381692,
-        "deep_within_user_auc": 0.7497071938567682,
+        "eng_gauc_weighted": 0.8454420194003528,
+        "eng_brier": 0.04930111724885274,
+        "deep_global_auc": 0.7947374859595858,
+        "deep_pr_auc": 0.7774812812817181,
+        "deep_within_user_auc": 0.7470696646190066,
         "deep_within_users": 20,
-        "deep_brier": 0.18314340226881268,
-        "deep_acc_05": 0.725,
-        "rel_nmae": 0.1465590487900225,
-        "rel_spearman": 0.6247590240364607,
-        "rel_within_user_spearman": 0.5525264137222246,
-        "rel_within_users": 20
+        "deep_gauc_weighted": 0.7470696646190068,
+        "deep_brier": 0.18442988625240658,
+        "deep_acc_05": 0.7133333333333334,
+        "rel_nmae": 0.14674776433811834,
+        "rel_spearman": 0.6239163926480652,
+        "rel_within_user_spearman": 0.5526861246739001,
+        "rel_within_users": 20,
+        "n_samples_norepeat": 566,
+        "eng_global_auc_norepeat": 0.9250398724082936,
+        "eng_pr_auc_norepeat": 0.6414107064576309,
+        "eng_within_user_auc_norepeat": 0.8465091591178547,
+        "deep_global_auc_norepeat": 0.8044445555444456,
+        "deep_within_user_auc_norepeat": 0.7523851418046463,
+        "rel_nmae_norepeat": 0.14497338802604723
       },
+      "eng_within_user_auc_ci": [
+        0.765640018738977,
+        0.9137457286155204
+      ],
       "ms": 0.03638408581415812,
-      "hard_pos": 0.08992172117064963,
-      "prec": 0.6727272727272727,
-      "f1": 0.6727272727272727,
-      "rel_std": 0.20265508325902626
+      "precision_at_k_true": 0.6363636363636364,
+      "rel_std": 0.20052462798852047,
+      "rel_w1_to_true": 0.05605308874820669,
+      "eng_prob_n_unique": 594
+    }
+  },
+  "valid_only": {
+    "cloud_deepseek_short": {
+      "n_valid": 482,
+      "n_users_with_wu": 10,
+      "cloud_deepseek_short": {
+        "eng_global_auc": 0.7459526774595269,
+        "eng_within_user_auc": 0.48622405920103284,
+        "eng_within_users": 10,
+        "eng_pr_auc": 0.26309585771836586,
+        "deep_global_auc": 0.6185732814526589,
+        "rel_nmae": 0.23598862305641005,
+        "rel_std": 0.1644456933589005
+      },
+      "hybrid_50_50": {
+        "eng_global_auc": 0.9276151930261519,
+        "eng_within_user_auc": 0.8835762227538544,
+        "eng_within_users": 10,
+        "eng_pr_auc": 0.6799363005084466,
+        "deep_global_auc": 0.8072632944228274,
+        "rel_nmae": 0.14227315100804513,
+        "rel_std": 0.2010260558957813
+      },
+      "lgbm_tuned": {
+        "eng_global_auc": 0.9210253217102532,
+        "eng_within_user_auc": 0.8745619731146046,
+        "eng_within_users": 10,
+        "eng_pr_auc": 0.6625841785540114,
+        "deep_global_auc": 0.8064504971897969,
+        "rel_nmae": 0.1442334436023889,
+        "rel_std": 0.1941909927575349
+      }
+    },
+    "cloud_deepseek_full": {
+      "n_valid": 465,
+      "n_users_with_wu": 10,
+      "cloud_deepseek_full": {
+        "eng_global_auc": 0.8509390889280897,
+        "eng_within_user_auc": 0.6825771071320607,
+        "eng_within_users": 10,
+        "eng_pr_auc": 0.49425729384068434,
+        "deep_global_auc": 0.6695277777777778,
+        "rel_nmae": 0.21389806268556466,
+        "rel_std": 0.17541732609250527
+      },
+      "hybrid_50_50": {
+        "eng_global_auc": 0.932499740583169,
+        "eng_within_user_auc": 0.8519428901278747,
+        "eng_within_users": 10,
+        "eng_pr_auc": 0.6801309212725507,
+        "deep_global_auc": 0.8003148148148148,
+        "rel_nmae": 0.1469591932691714,
+        "rel_std": 0.1986728601687355
+      },
+      "lgbm_tuned": {
+        "eng_global_auc": 0.9280896544567812,
+        "eng_within_user_auc": 0.8467325529361134,
+        "eng_within_users": 10,
+        "eng_pr_auc": 0.6567745795582994,
+        "deep_global_auc": 0.7988518518518517,
+        "rel_nmae": 0.14898149882593173,
+        "rel_std": 0.1917889637057816
+      }
+    }
+  },
+  "significance": {
+    "hybrid_minus_local_short": {
+      "eng_within_user_auc": {
+        "diff": 0.285639880952381,
+        "ci_low": 0.17489273313492065,
+        "ci_high": 0.41701574900793653,
+        "n_users": 10,
+        "share_users_a_better": 1.0,
+        "wilcoxon_p": 0.001953125,
+        "significant_95": true
+      },
+      "eng_global_auc": {
+        "diff": 0.2906088407005838,
+        "ci_low": 0.19887042351919484,
+        "ci_high": 0.3906951517356058,
+        "n_boot": 1000,
+        "significant_95": true
+      },
+      "eng_pr_auc": {
+        "diff": 0.4426452736754751,
+        "ci_low": 0.2360317289255846,
+        "ci_high": 0.5520420208517364,
+        "n_boot": 1000,
+        "significant_95": true
+      }
+    },
+    "hybrid_minus_local_full": {
+      "eng_within_user_auc": {
+        "diff": 0.13957231040564372,
+        "ci_low": 0.036455853174603176,
+        "ci_high": 0.21905368165784833,
+        "n_users": 10,
+        "share_users_a_better": 0.9,
+        "wilcoxon_p": 0.064453125,
+        "significant_95": true
+      },
+      "eng_global_auc": {
+        "diff": 0.15497914929107592,
+        "ci_low": 0.11125246109746113,
+        "ci_high": 0.20988450536265607,
+        "n_boot": 1000,
+        "significant_95": true
+      },
+      "eng_pr_auc": {
+        "diff": 0.31359328296842626,
+        "ci_low": 0.19130404468008855,
+        "ci_high": 0.45212106338070945,
+        "n_boot": 1000,
+        "significant_95": true
+      }
+    },
+    "hybrid_minus_cloud_deepseek_short": {
+      "eng_within_user_auc": {
+        "diff": 0.34233630952380956,
+        "ci_low": 0.24635230654761903,
+        "ci_high": 0.4568204365079366,
+        "n_users": 10,
+        "share_users_a_better": 1.0,
+        "wilcoxon_p": 0.001953125,
+        "significant_95": true
+      },
+      "eng_global_auc": {
+        "diff": 0.20892410341951617,
+        "ci_low": 0.15609560602153078,
+        "ci_high": 0.29821948165930207,
+        "n_boot": 1000,
+        "significant_95": true
+      },
+      "eng_pr_auc": {
+        "diff": 0.42079835334604765,
+        "ci_low": 0.2716281082985019,
+        "ci_high": 0.5005879831601296,
+        "n_boot": 1000,
+        "significant_95": true
+      }
+    },
+    "hybrid_minus_cloud_deepseek_full": {
+      "eng_within_user_auc": {
+        "diff": 0.19948743386243387,
+        "ci_low": 0.1273102678571429,
+        "ci_high": 0.2667204034391535,
+        "n_users": 10,
+        "share_users_a_better": 0.9,
+        "wilcoxon_p": 0.00390625,
+        "significant_95": true
+      },
+      "eng_global_auc": {
+        "diff": 0.10969140950792322,
+        "ci_low": 0.06215986660007079,
+        "ci_high": 0.18530404000490602,
+        "n_boot": 1000,
+        "significant_95": true
+      },
+      "eng_pr_auc": {
+        "diff": 0.22117212466536235,
+        "ci_low": 0.13082433159670068,
+        "ci_high": 0.347854055096559,
+        "n_boot": 1000,
+        "significant_95": true
+      }
+    },
+    "hybrid_minus_heuristic_rt": {
+      "eng_within_user_auc": {
+        "diff": 0.17139825837742503,
+        "ci_low": 0.11206149415784833,
+        "ci_high": 0.22869006283068782,
+        "n_users": 10,
+        "share_users_a_better": 1.0,
+        "wilcoxon_p": 0.001953125,
+        "significant_95": true
+      },
+      "eng_global_auc": {
+        "diff": 0.08792326939115913,
+        "ci_low": 0.05272768243946011,
+        "ci_high": 0.14002811416488387,
+        "n_boot": 1000,
+        "significant_95": true
+      },
+      "eng_pr_auc": {
+        "diff": 0.2497234446134205,
+        "ci_low": 0.13631786446346847,
+        "ci_high": 0.3560397118507734,
+        "n_boot": 1000,
+        "significant_95": true
+      }
+    },
+    "hybrid_minus_lgbm_tuned": {
+      "eng_within_user_auc": {
+        "diff": 0.007975088183421509,
+        "ci_low": -0.004021577380952377,
+        "ci_high": 0.019213927469135778,
+        "n_users": 10,
+        "share_users_a_better": 0.5,
+        "wilcoxon_p": 0.296875,
+        "significant_95": false
+      },
+      "eng_global_auc": {
+        "diff": 0.00620517097581319,
+        "ci_low": -0.0042519763555855655,
+        "ci_high": 0.021918073463772274,
+        "n_boot": 1000,
+        "significant_95": false
+      },
+      "eng_pr_auc": {
+        "diff": 0.013975337994080128,
+        "ci_low": -0.0266759516377574,
+        "ci_high": 0.04281272620848066,
+        "n_boot": 1000,
+        "significant_95": false
+      }
+    },
+    "hybrid_minus_mmoe_gru": {
+      "eng_within_user_auc": {
+        "diff": 0.001041666666666652,
+        "ci_low": -0.010962301587301593,
+        "ci_high": 0.013541666666666619,
+        "n_users": 10,
+        "share_users_a_better": 0.5,
+        "wilcoxon_p": 0.9453125,
+        "significant_95": false
+      },
+      "eng_global_auc": {
+        "diff": -3.336113427865328e-05,
+        "ci_low": -0.005908128547471578,
+        "ci_high": 0.005857875572242294,
+        "n_boot": 1000,
+        "significant_95": false
+      },
+      "eng_pr_auc": {
+        "diff": 0.0104721903150653,
+        "ci_low": -0.011054439506437383,
+        "ci_high": 0.027732720551098326,
+        "n_boot": 1000,
+        "significant_95": false
+      }
     }
   },
   "qualitative_cases": [
     {
-      "type": "大模型漏判而融合模型精准捕捉的真实互动",
+      "case_key": "eng_llm_missed__local_full",
+      "type": "Qwen2.5-7B 漏判、融合模型命中的真实互动",
+      "selection_rule": "真实互动样本中“融合概率 − Qwen2.5-7B 概率”最大的一条",
+      "slice_row": 521,
       "uid": "user_017",
+      "date": "2025-11-16",
       "text": "#漫漫的夜，漫漫的路，漫漫人生，我好孤独，漫漫风雨，漫漫旅途，到底还有，多少弯路… #热门歌曲",
+      "duration_sec": 60.0,
       "rt_skip_streak": 0,
+      "is_repeat_exposure": 0,
       "true_engage": 1,
       "true_rel_ratio": 0.0416666679084301,
-      "llm_full_prob": 0.02843603491783142,
-      "llm_full_hard": 0,
-      "llm_full_rel": 0.05,
-      "hybrid_prob": 0.9482552663486332,
-      "hybrid_rel": 0.05824495881608502
+      "qwen_full_prob": 0.02843603491783142,
+      "qwen_full_rel": 0.05,
+      "deepseek_full_prob": 0.26,
+      "deepseek_full_rel": 0.16,
+      "hybrid_prob": 0.9192234873771667,
+      "hybrid_rel": 0.04842769727110863
     },
     {
-      "type": "连续观看时长均值坍缩典型例（LLM猜均值而融合精准贴合）",
-      "uid": "user_186",
-      "text": "#实活实说 #有本事 #财经 #信用卡",
+      "case_key": "eng_hybrid_missed__local_full",
+      "type": "Qwen2.5-7B 命中、融合模型漏判的真实互动（反方向）",
+      "selection_rule": "真实互动样本中“Qwen2.5-7B 概率 − 融合概率”最大的一条",
+      "slice_row": 545,
+      "uid": "user_103",
+      "date": "2025-11-05",
+      "text": "#赵露思新歌BlackVeil #爱上音乐 #健康好礼会疼人 #减肥党请向美食道歉",
+      "duration_sec": 73.0,
       "rt_skip_streak": 0,
+      "is_repeat_exposure": 0,
+      "true_engage": 1,
+      "true_rel_ratio": 0.4931506812572479,
+      "qwen_full_prob": 0.9820137619972229,
+      "qwen_full_rel": 0.55,
+      "deepseek_full_prob": 0.22,
+      "deepseek_full_rel": 0.31,
+      "hybrid_prob": 0.6808546781539917,
+      "hybrid_rel": 0.406669944524765
+    },
+    {
+      "case_key": "rel_llm_worse__local_full",
+      "type": "相对时长：Qwen2.5-7B 误差远大于融合模型",
+      "selection_rule": "|真实−Qwen2.5-7B| − |真实−融合| 最大的一条",
+      "slice_row": 98,
+      "uid": "user_186",
+      "date": "2025-11-15",
+      "text": "#实活实说 #有本事 #财经 #信用卡",
+      "duration_sec": 6.0,
+      "rt_skip_streak": 0,
+      "is_repeat_exposure": 0,
       "true_engage": 0,
       "true_rel_ratio": 1.0,
-      "llm_full_prob": 0.00018235458992421627,
-      "llm_full_hard": 0,
-      "llm_full_rel": 0.15,
-      "hybrid_prob": 0.013886510828918267,
-      "hybrid_rel": 0.8931974093677397
+      "qwen_full_prob": 0.00018235458992421627,
+      "qwen_full_rel": 0.15,
+      "deepseek_full_prob": 0.01,
+      "deepseek_full_rel": 0.47,
+      "hybrid_prob": 0.005693405866622925,
+      "hybrid_rel": 0.8817746043205261
+    },
+    {
+      "case_key": "rel_hybrid_worse__local_full",
+      "type": "相对时长：融合模型误差远大于 Qwen2.5-7B（反方向）",
+      "selection_rule": "|真实−融合| − |真实−Qwen2.5-7B| 最大的一条",
+      "slice_row": 416,
+      "uid": "user_079",
+      "date": "2025-11-26",
+      "text": "#快成长计划 #文娱百科明日之星",
+      "duration_sec": 5.0,
+      "rt_skip_streak": 0,
+      "is_repeat_exposure": 0,
+      "true_engage": 0,
+      "true_rel_ratio": 0.0,
+      "qwen_full_prob": 0.00015598026220686734,
+      "qwen_full_rel": 0.05,
+      "deepseek_full_prob": 0.02,
+      "deepseek_full_rel": 0.25,
+      "hybrid_prob": 0.09137973934412003,
+      "hybrid_rel": 0.7824684381484985
+    },
+    {
+      "case_key": "eng_llm_missed__cloud_deepseek_full",
+      "type": "DeepSeek-Flash 漏判、融合模型命中的真实互动",
+      "selection_rule": "真实互动样本中“融合概率 − DeepSeek-Flash 概率”最大的一条",
+      "slice_row": 585,
+      "uid": "user_128",
+      "date": "2025-11-18",
+      "text": "#心灵碰撞 #灵魂对话 #情感共鸣 # 一路走来我并不优秀。但我善良不虚伪。有话直来直去。做人坦坦荡荡！如果让我遇见你而你正当年轻，用最真的心换你最深的情。坦荡",
+      "duration_sec": 24.0,
+      "rt_skip_streak": 0,
+      "is_repeat_exposure": 1,
+      "true_engage": 1,
+      "true_rel_ratio": 0.8333333134651184,
+      "qwen_full_prob": 0.8933094143867493,
+      "qwen_full_rel": 0.5,
+      "deepseek_full_prob": 0.04,
+      "deepseek_full_rel": 0.35,
+      "hybrid_prob": 0.9237646460533142,
+      "hybrid_rel": 0.6094983220100403
+    },
+    {
+      "case_key": "eng_hybrid_missed__cloud_deepseek_full",
+      "type": "DeepSeek-Flash 命中、融合模型漏判的真实互动（反方向）",
+      "selection_rule": "真实互动样本中“DeepSeek-Flash 概率 − 融合概率”最大的一条",
+      "slice_row": 438,
+      "uid": "user_030",
+      "date": "2025-11-23",
+      "text": "漫威电影冷知识，如果不是编剧告诉你，压根发现不了 #金池唠唠片 #电影幕后 #漫威 #因为一个片段看了整部剧 好的。这个窝里的黄鱼绝对顶呱呱。先把水清出去，咱不",
+      "duration_sec": 135.0,
+      "rt_skip_streak": 0,
+      "is_repeat_exposure": 0,
+      "true_engage": 1,
+      "true_rel_ratio": 0.13703703880310059,
+      "qwen_full_prob": 7.602479308843613e-05,
+      "qwen_full_rel": 0.35,
+      "deepseek_full_prob": 0.05,
+      "deepseek_full_rel": 0.18,
+      "hybrid_prob": 0.018463391810655594,
+      "hybrid_rel": 0.2801768481731415
+    },
+    {
+      "case_key": "rel_llm_worse__cloud_deepseek_full",
+      "type": "相对时长：DeepSeek-Flash 误差远大于融合模型",
+      "selection_rule": "|真实−DeepSeek-Flash| − |真实−融合| 最大的一条",
+      "slice_row": 283,
+      "uid": "user_042",
+      "date": "2025-11-21",
+      "text": "#搞笑 #搞笑段子",
+      "duration_sec": 4.0,
+      "rt_skip_streak": 2,
+      "is_repeat_exposure": 0,
+      "true_engage": 0,
+      "true_rel_ratio": 1.0,
+      "qwen_full_prob": 4.832564445678145e-05,
+      "qwen_full_rel": 0.5,
+      "deepseek_full_prob": 0.02,
+      "deepseek_full_rel": 0.1,
+      "hybrid_prob": 0.006436330731958151,
+      "hybrid_rel": 0.7844591736793518
+    },
+    {
+      "case_key": "rel_hybrid_worse__cloud_deepseek_full",
+      "type": "相对时长：融合模型误差远大于 DeepSeek-Flash（反方向）",
+      "selection_rule": "|真实−融合| − |真实−DeepSeek-Flash| 最大的一条",
+      "slice_row": 416,
+      "uid": "user_079",
+      "date": "2025-11-26",
+      "text": "#快成长计划 #文娱百科明日之星",
+      "duration_sec": 5.0,
+      "rt_skip_streak": 0,
+      "is_repeat_exposure": 0,
+      "true_engage": 0,
+      "true_rel_ratio": 0.0,
+      "qwen_full_prob": 0.00015598026220686734,
+      "qwen_full_rel": 0.05,
+      "deepseek_full_prob": 0.02,
+      "deepseek_full_rel": 0.25,
+      "hybrid_prob": 0.09137973934412003,
+      "hybrid_rel": 0.7824684381484985
     }
   ]
 }

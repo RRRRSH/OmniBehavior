@@ -1,16 +1,21 @@
 """
-模块 5（终极优化版）：PyTorch GPU GRU+目标注意力三时间尺度软门控多任务网络（GRU-Attn MMoE）
+模块 5（终极优化版）：PyTorch GRU+目标注意力三时间尺度软门控多任务网络（GRU-Attn MMoE）
 ------------------------------------------------------------------------------------------
-核心架构升级：
-  1. 专家 E0（实时序列专家）升级为 **GRU + DIN 目标注意力序列编码器**：
-     - 直接读取刚看完的前 12 条已完成视频有序张量 (B, 12, 10)（含互动、深看、完播、观看时长、相对时长、
-       视频原时长与跨场景切换标记，100% 零泄露）
-     - 1 层 GRU 捕获分钟级有序刷屏心流演化，叠加当前候选视频表征 hc 驱动的 DIN Target Attention，
-       精准检索近 12 条中与当前视频时长/类型最相关的历史观看反应！
+核心架构：
+  1. 专家 E0（实时序列专家）为 **GRU + DIN 目标注意力序列编码器**：
+     - 读取刚看完的前 12 条已完成视频有序张量 (B, 12, 10)（互动、深看、完播、观看时长、相对时长、
+       视频原时长与跨场景切换标记，只用当前曝光之前的记录）
+     - 1 层 GRU 捕获分钟级有序刷屏心流演化，叠加当前候选视频表征 hc 驱动的 DIN Target Attention
   2. 回归头使用锐化 L1 损失（SmoothL1 beta=0.015，权重 3.5）直击连续相对观看时长 NMAE。
-  3. 严格防泄露融合寻优：
-     - 先在 train 上训练 3 种子 GRU-Attn MMoE 并早停于 val，严格在 val 上寻优与 GBDT 的各任务最佳融合权重；
-     - 再按 val 锁定的迭代轮数在 train+val (<=11/02，严格因果) 上重训 3 种子集成，用锁定的融合权重计算终考成绩。
+  3. 统一对比协议（修正版）：
+     - 单塔 MLP / 固定权重 5 专家 / 软门控 MMoE 全部使用相同的 3 个种子、只在 train 上训练并早停于 val，
+       报告种子均值±标准差与 3 种子集成，三者口径完全一致（mmoe_ladder_test_preds.npz 供配对检验）；
+     - 软门控 MMoE 另按 val 锁定的轮数在 train+val (<=11/02) 上重训 3 种子集成，用于与同样重训的 GBDT 融合。
+  4. 融合：主结果使用预先固定的 50/50 等权融合（不在 test 上调参）；
+     同时报告在 val 上为每个任务寻优的融合权重作为敏感性分析（注意 MMoE 的 val 预测来自以 val 早停的模型，
+     对 MMoE 略偏乐观）。
+  5. 可解释性：记录三项任务的全部门控；案例按公开规则选取（类别内按预测值取中位数，含失败案例）；
+     专家屏蔽实验检验门控权重是否真实反映各专家对预测的贡献。
 """
 
 import json
@@ -196,6 +201,9 @@ class ThreeTimescaleGatedMMoE(nn.Module):
             )
             for _ in range(3)
         ])
+        # 专家屏蔽实验用：expert_mask (5,) 置 0 的专家其门控权重清零后重新归一化；skip_off=True 关闭共享旁路
+        self.expert_mask = None
+        self.skip_off = False
 
     def forward(self, x_seq, x_c, x_rt, x_s, x_l, x_cr, x_p, x_g):
         hc = self.content_enc(x_c)
@@ -215,7 +223,12 @@ class ThreeTimescaleGatedMMoE(nn.Module):
                 g_w = torch.softmax(self.gates[t](x_g), dim=-1)  # (B, 5)
             else:
                 g_w = torch.softmax(self.fixed_logits[t], dim=-1).unsqueeze(0).expand(x_c.size(0), -1)
-            h_t = torch.sum(E * g_w.unsqueeze(-1), dim=1) + torch.sigmoid(self.skip_scale[t]) * h_shared
+            if self.expert_mask is not None:
+                g_w = g_w * self.expert_mask
+                g_w = g_w / g_w.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+            h_t = torch.sum(E * g_w.unsqueeze(-1), dim=1)
+            if not self.skip_off:
+                h_t = h_t + torch.sigmoid(self.skip_scale[t]) * h_shared
             outs.append(self.towers[t](h_t).squeeze(-1))
             gate_list.append(g_w)
 
@@ -427,18 +440,19 @@ def refit_trainval_mmoe(
         sched.step()
 
     pe_t, pd_t, pr_t, gates_t = predict_split(model, "soft_gated_mmoe", tensors, "test", len(df_te))
-    return pe_t, pd_t, pr_t, gates_t
+    return pe_t, pd_t, pr_t, gates_t, model
 
 
 def tune_blend_weights_on_val(df_val: pd.DataFrame, gb_val: dict, nn_val: tuple):
-    """严格在验证集（val，10/27–11/02）上为三项任务分别寻找 GBDT 与 GRU-Attn MMoE 的最优融合权重，绝不触碰 test。"""
+    """在验证集（val，10/27–11/02）上为三项任务分别寻找 GBDT 与 GRU-Attn MMoE 的融合权重（敏感性分析，不触碰 test）。
+    网格包含 0 与 1（允许退化为单模型）；MMoE 的 val 预测来自以 val 早停的模型，结果对 MMoE 略偏乐观。"""
     uids = df_val["uid"].values
     ye = df_val["y_engage"].values.astype(np.int32)
     yd = df_val["y_deep10"].values.astype(np.int32)
     yr = df_val["y_rel_ratio"].values.astype(np.float64)
     valid_r = yr >= 0.0
 
-    grid = np.linspace(0.20, 0.85, 14)
+    grid = np.linspace(0.0, 1.0, 21)
 
     best_we, best_se = 0.55, -1e9
     for w in grid:
@@ -540,16 +554,47 @@ def analyze_gates(df_te: pd.DataFrame, gates: np.ndarray) -> dict:
     return out
 
 
-def extract_case_studies(df_te: pd.DataFrame, p_eng_mmoe, p_deep_mmoe, p_rel_mmoe, gates: np.ndarray, gb_npz) -> list[dict]:
-    cases = []
-    has_snip = df_te["video_text_snippet"].fillna("").str.len() >= 12
-    p_eng_gb = gb_npz["p_eng"]
+EXPERTS = ["realtime", "short_3d", "long_25d", "cross_prof", "content"]
+TASKS = ["engage", "deep10", "rel_ratio"]
+CASE_SELECTION_RULE = (
+    "每个类别先按公开条件筛出全部符合的测试样本（成功类案例排除重复曝光），"
+    "再按该类别的排序分数取中位数那一条作为“典型样本”，不挑最优；同时给出该类别的样本数与整体表现。"
+)
 
-    def pack(idx, tag, desc):
+
+def extract_case_studies(df_te: pd.DataFrame, p_eng_mmoe, p_deep_mmoe, p_rel_mmoe, gates: np.ndarray,
+                         p_eng_gb: np.ndarray, p_eng_hyb: np.ndarray) -> list[dict]:
+    """按公开规则选取案例：成功、对比与失败各类别均取类别内中位数样本，并附类别级统计。"""
+    cases = []
+    has_snip = df_te["video_text_snippet"].fillna("").str.len().values >= 12
+    ye = df_te["y_engage"].values
+    yd = df_te["y_deep10"].values
+    uids = df_te["uid"].values
+    rep = df_te["is_repeat_exposure"].values == 1
+    sh_days = df_te["sh_active_days"].values
+    # 同一用户内的预测排序百分位（1 = 该用户所有测试视频中最靠前）
+    pct_hyb = pd.Series(p_eng_hyb).groupby(uids).rank(pct=True).values
+
+    def median_pick(elig, score):
+        ids = np.where(elig)[0]
+        order = ids[np.argsort(score[ids], kind="stable")]
+        return int(order[len(order) // 2])
+
+    def pack(idx, key, tag, desc, elig, rank_by):
         r = df_te.iloc[idx]
-        return {
+        rec = {
+            "case_key": key,
             "case_type": tag,
             "explanation": desc,
+            "selection_rule": CASE_SELECTION_RULE,
+            "rank_by": rank_by,
+            "category_n": int(elig.sum()),
+            "category_n_users": int(np.unique(uids[elig]).size),
+            "category_engage_rate": float(ye[elig].mean()),
+            "category_deep10_rate": float(yd[elig].mean()),
+            "category_mean_pred_eng_mmoe": float(p_eng_mmoe[elig].mean()),
+            "category_mean_pred_eng_gbdt": float(p_eng_gb[elig].mean()),
+            "category_mean_user_pct_hybrid": float(pct_hyb[elig].mean()),
             "uid": str(r["uid"]),
             "date": str(r["date"]),
             "video_text_snippet": str(r["video_text_snippet"]),
@@ -557,8 +602,10 @@ def extract_case_studies(df_te: pd.DataFrame, p_eng_mmoe, p_deep_mmoe, p_rel_mmo
             "y_engage": int(r["y_engage"]),
             "y_deep10": int(r["y_deep10"]),
             "y_rel_ratio": float(r["y_rel_ratio"]),
+            "is_repeat_exposure": int(r["is_repeat_exposure"]),
             "rt_r10_eng_rate": float(r["rt_r10_eng_rate"]),
             "rt_prev1_eng": int(r["rt_prev1_eng"]),
+            "rt_skip_streak": float(r["rt_skip_streak"]),
             "sh_active_days": int(r["sh_active_days"]),
             "lg_active_days": int(r["lg_active_days"]),
             "sem_sim_sh_comb": float(r["sem_sim_sh_comb"]),
@@ -566,35 +613,124 @@ def extract_case_studies(df_te: pd.DataFrame, p_eng_mmoe, p_deep_mmoe, p_rel_mmo
             "rt_sem_sim_last_eng": float(r["rt_sem_sim_last_eng"]),
             "pred_eng_mmoe": float(p_eng_mmoe[idx]),
             "pred_eng_gbdt": float(p_eng_gb[idx]),
+            "pred_eng_hybrid": float(p_eng_hyb[idx]),
+            "user_pct_hybrid": float(pct_hyb[idx]),
             "pred_deep_mmoe": float(p_deep_mmoe[idx]),
-            "gate_eng_rt": float(gates[idx, 0, 0]),
-            "gate_eng_short": float(gates[idx, 0, 1]),
-            "gate_eng_long": float(gates[idx, 0, 2]),
-            "gate_eng_cross": float(gates[idx, 0, 3]),
-            "gate_eng_content": float(gates[idx, 0, 4]),
+            "pred_rel_mmoe": float(p_rel_mmoe[idx]),
         }
+        for ti, tshort in enumerate(("eng", "deep", "rel")):
+            for ei, eshort in enumerate(("rt", "short", "long", "cross", "content")):
+                rec[f"gate_{tshort}_{eshort}"] = float(gates[idx, ti, ei])
+        return rec
 
-    m1 = has_snip & (df_te["y_engage"] == 1) & (df_te["rt_prev1_eng"] == 1) & (df_te["sem_sim_lg_eng"] > 0.55)
+    # 1. 实时心流 + 语义共振的真实互动
+    m1 = has_snip & ~rep & (ye == 1) & (df_te["rt_prev1_eng"].values == 1) & (df_te["sem_sim_lg_eng"].values > 0.55)
     if m1.any():
-        idx1 = int(np.where(m1)[0][np.argmax(p_eng_mmoe[m1])])
-        cases.append(pack(idx1, "实时心流+语义共振正例", "前序视频刚发生互动且当前视频高度契合长期兴趣，GRU序列专家与长期专家共振精准命中"))
+        cases.append(pack(median_pick(m1, p_eng_mmoe), "rt_flow_semantic_pos", "实时心流+语义共振正例",
+                          "前一条视频刚发生互动、且当前视频与长期互动兴趣语义接近（sem_sim_lg_eng>0.55）的真实互动样本",
+                          m1, "MMoE 互动预测值"))
 
-    m2 = has_snip & (df_te["sh_active_days"] == 0) & (df_te["lg_active_days"] >= 5) & (df_te["y_deep10"] == 1)
-    if m2.any():
-        idx2 = int(np.where(m2)[0][np.argmax(p_eng_mmoe[m2] + 0.5 * p_deep_mmoe[m2])])
-        cases.append(pack(idx2, "近期断档回退长期专家", "近 3 天无历史记录，软门控自动下调短期权重、依托长期习惯准确捕捉深度观看"))
+    # 2. 近 3 天无记录用户的深看样本（门控变化用全体测试样本的数据说明，不做预设结论）
+    m2 = has_snip & ~rep & (sh_days == 0) & (df_te["lg_active_days"].values >= 5) & (yd == 1)
+    if m2.any() and (sh_days == 0).any() and (sh_days > 0).any():
+        g0 = gates[sh_days == 0, 1, :].mean(axis=0)
+        g1 = gates[sh_days > 0, 1, :].mean(axis=0)
+        desc2 = (
+            f"近 3 天无观看记录、但长期活跃 ≥5 天的真实深看样本。全体测试样本中，深看任务门控从“近 3 天有记录”到“无记录”："
+            f"实时 {g1[0]*100:.1f}%→{g0[0]*100:.1f}%，短期 {g1[1]*100:.1f}%→{g0[1]*100:.1f}%，"
+            f"长期 {g1[2]*100:.1f}%→{g0[2]*100:.1f}%"
+        )
+        cases.append(pack(median_pick(m2, p_deep_mmoe), "short_gap_deep", "近 3 天断档用户的深看样本", desc2, m2, "MMoE 深看预测值"))
 
-    m3 = has_snip & (df_te["y_engage"] == 0) & (df_te["y_deep10"] == 0) & (df_te["pop_log_like"] > 7.5) & (df_te["rt_skip_streak"] >= 3) & (df_te["lg_vid_eng_rate"] > 0.04)
+    # 3. 连续划走 + 全站高赞的真实负例
+    m3 = (has_snip & ~rep & (ye == 0) & (yd == 0) & (df_te["pop_log_like"].values > 7.5)
+          & (df_te["rt_skip_streak"].values >= 3) & (df_te["lg_vid_eng_rate"].values > 0.04))
     if m3.any():
-        idx3 = int(np.where(m3)[0][np.argmin(p_eng_mmoe[m3])])
-        cases.append(pack(idx3, "连划冷却+热门失配负例", "虽为全站高赞视频，但用户处于连续秒划状态且语义偏离，GRU-Attn MMoE 压低概率准确预判划走"))
+        cases.append(pack(median_pick(m3, p_eng_mmoe), "skip_streak_hot_neg", "连划冷却+热门失配负例",
+                          "全站高赞（曝光前点赞数 >1800）但用户正处于连续划走（≥3 条）状态的真实负例",
+                          m3, "MMoE 互动预测值"))
 
-    m4 = has_snip & (df_te["y_engage"] == 1) & ((p_eng_mmoe - p_eng_gb) > 0.08)
+    # 4/5. MMoE 与 GBDT 在真实互动样本上的双向分歧（成对给出，避免只展示有利一侧）
+    diff = p_eng_mmoe - p_eng_gb
+    m4 = has_snip & ~rep & (ye == 1) & (diff > 0.08)
+    m5 = has_snip & ~rep & (ye == 1) & (diff < -0.08)
+    pair_note = f"真实互动样本中 MMoE 比 GBDT 高 0.08 以上的 {int(m4.sum())} 条，GBDT 比 MMoE 高 0.08 以上的 {int(m5.sum())} 条"
     if m4.any():
-        idx4 = int(np.where(m4)[0][np.argmax((p_eng_mmoe - p_eng_gb)[m4])])
-        cases.append(pack(idx4, "GRU-MMoE 优于 GBDT 正例", "GRU+目标注意力与三时间尺度动态门控捕捉到树模型漏判的真实互动"))
+        cases.append(pack(median_pick(m4, diff), "mmoe_beats_gbdt", "MMoE 优于 GBDT 的正例", pair_note, m4, "MMoE−GBDT 差值"))
+    if m5.any():
+        cases.append(pack(median_pick(m5, -diff), "gbdt_beats_mmoe", "GBDT 优于 MMoE 的正例", pair_note, m5, "GBDT−MMoE 差值"))
+
+    # 6. 失败案例：融合模型全局 Top 1% 中的假阳性
+    k1 = max(1, int(len(df_te) * 0.01))
+    top1 = np.zeros(len(df_te), dtype=bool)
+    top1[np.argsort(-p_eng_hyb)[:k1]] = True
+    m6 = has_snip & top1 & (ye == 0)
+    if m6.any():
+        desc6 = (f"融合模型全局 Top 1%（{k1} 条）中的假阳性共 {int((top1 & (ye == 0)).sum())} 条，"
+                 f"其中重复曝光占 {rep[top1 & (ye == 0)].mean()*100:.1f}%")
+        cases.append(pack(median_pick(m6, p_eng_hyb), "false_positive_top1", "失败案例：高置信假阳性", desc6, m6, "融合模型互动预测值"))
+
+    # 7. 失败案例：被排在该用户后半段的真实互动
+    m7 = has_snip & ~rep & (ye == 1) & (pct_hyb <= 0.5)
+    if m7.any():
+        desc7 = (f"真实互动却被排在该用户全部测试视频后 50% 的样本：占全部真实互动的 "
+                 f"{((ye == 1) & (pct_hyb <= 0.5)).sum() / max((ye == 1).sum(), 1) * 100:.1f}%")
+        cases.append(pack(median_pick(m7, p_eng_hyb), "missed_positive", "失败案例：漏判的真实互动", desc7, m7, "融合模型互动预测值"))
 
     return cases
+
+
+def ensemble_predict(models: list, tensors: dict, N: int, expert_mask=None, skip_off: bool = False):
+    pe, pd_, pr = np.zeros(N), np.zeros(N), np.zeros(N)
+    for mdl in models:
+        dev = next(mdl.parameters()).device
+        mdl.expert_mask = None if expert_mask is None else torch.tensor(expert_mask, dtype=torch.float32, device=dev)
+        mdl.skip_off = skip_off
+        a, b, c, _ = predict_split(mdl, "soft_gated_mmoe", tensors, "test", N)
+        pe += a / len(models)
+        pd_ += b / len(models)
+        pr += c / len(models)
+        mdl.expert_mask = None
+        mdl.skip_off = False
+    return pe, pd_, pr
+
+
+def expert_masking_analysis(models: list, tensors: dict, df_te: pd.DataFrame, gates_ens: np.ndarray) -> dict:
+    """专家屏蔽：逐个把某专家的门控权重清零（其余重新归一化），观察各任务指标变化；
+    并关闭共享旁路 / 关闭全部专家，检验预测究竟依赖门控专家还是绕过门控的共享旁路。"""
+    from scipy.stats import spearmanr
+
+    N = len(df_te)
+    keys = ["eng_within_user_auc", "eng_global_auc", "eng_pr_auc", "deep_within_user_auc", "deep_global_auc", "rel_nmae"]
+    base = evaluate_predictions(df_te, *ensemble_predict(models, tensors, N))
+    out = {
+        "note": "门控权重≠特征重要性：若某专家平均门控很高但屏蔽后指标几乎不变，说明门控权重不能直接解读为“模型依赖该专家”。",
+        "baseline": {k: base[k] for k in keys},
+        "mask_one_expert": {},
+    }
+    for ei, en in enumerate(EXPERTS):
+        mask = np.ones(5, dtype=np.float32)
+        mask[ei] = 0.0
+        mm = evaluate_predictions(df_te, *ensemble_predict(models, tensors, N, expert_mask=mask))
+        out["mask_one_expert"][en] = {
+            "mean_gate_by_task": {tn: float(gates_ens[:, ti, ei].mean()) for ti, tn in enumerate(TASKS)},
+            **{f"delta_{k}": float(mm[k] - base[k]) for k in keys},
+        }
+        print(f"     mask {en:10s} | ΔEngWU={mm['eng_within_user_auc']-base['eng_within_user_auc']:+.4f} "
+              f"ΔDeepWU={mm['deep_within_user_auc']-base['deep_within_user_auc']:+.4f} ΔNMAE={mm['rel_nmae']-base['rel_nmae']:+.4f}", flush=True)
+    mm = evaluate_predictions(df_te, *ensemble_predict(models, tensors, N, skip_off=True))
+    out["shared_skip_off"] = {f"delta_{k}": float(mm[k] - base[k]) for k in keys}
+    mm = evaluate_predictions(df_te, *ensemble_predict(models, tensors, N, expert_mask=np.zeros(5, dtype=np.float32)))
+    out["all_experts_off_skip_only"] = {f"delta_{k}": float(mm[k] - base[k]) for k in keys}
+
+    # 门控大小与屏蔽损失的一致性（每个任务 5 个专家的 Spearman，仅作描述）
+    drop_key = {"engage": ("delta_eng_within_user_auc", -1.0), "deep10": ("delta_deep_within_user_auc", -1.0), "rel_ratio": ("delta_rel_nmae", 1.0)}
+    out["gate_vs_drop_spearman"] = {}
+    for tn, (dk, sign) in drop_key.items():
+        gate_v = [out["mask_one_expert"][en]["mean_gate_by_task"][tn] for en in EXPERTS]
+        drop_v = [sign * out["mask_one_expert"][en][dk] for en in EXPERTS]
+        out["gate_vs_drop_spearman"][tn] = float(spearmanr(gate_v, drop_v).statistic)
+    return out
 
 
 def main():
@@ -642,139 +778,171 @@ def main():
         "business_lift": {},
     }
 
-    # 1. Single-Tower MLP
-    print(f"\n[05] Training single_mlp ({n_full}f Concatenation, 4x train)...")
-    res_mlp = train_one_model("single_mlp", tensors, df_tr, df_val, df_te, device, seed=42)
-    out_json["models"]["single_mlp"] = {
-        "label": f"单塔多任务 MLP（{n_full} 维全特征直接拼接）",
-        "best_epoch": res_mlp["best_epoch"],
-        "val": res_mlp["val"],
-        "test": res_mlp["test"],
-    }
-    m = res_mlp["test"]
-    print(f"     Single MLP  (ep={res_mlp['best_epoch']:2d}) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
-          f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}, Acc={m['deep_acc_05']*100:.2f}%) | NMAE={m['rel_nmae']:.4f}")
-
-    # 2. Fixed-Blend 5-Expert (with GRU+Attn E0, global fixed weights)
-    print("\n[05] Training fixed_blend_dual_expert (5 Experts w/ GRU-Attn E0, Global Fixed Weights)...")
-    res_fix = train_one_model("fixed_blend_dual_expert", tensors, df_tr, df_val, df_te, device, seed=42)
-    out_json["models"]["fixed_blend_dual_expert"] = {
-        "label": "固定权重 5 专家网络（含 GRU-Attn，无样本级门控）",
-        "best_epoch": res_fix["best_epoch"],
-        "val": res_fix["val"],
-        "test": res_fix["test"],
-    }
-    m = res_fix["test"]
-    print(f"     Fixed Blend (ep={res_fix['best_epoch']:2d}) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
-          f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}, Acc={m['deep_acc_05']*100:.2f}%) | NMAE={m['rel_nmae']:.4f}")
-
-    # 3. Three-Timescale GRU-Attention Soft-Gated MMoE (3 seeds on train, early-stopped on val)
+    # 1–3. 统一协议的模型阶梯：单塔 MLP / 固定权重 5 专家 / 软门控 MMoE，均为相同 3 种子、train-only、val 早停
     seeds = [42, 1024, 2026]
-    seed_runs = []
-    pe_val_ens = np.zeros(len(df_val), dtype=np.float64)
-    pd_val_ens = np.zeros(len(df_val), dtype=np.float64)
-    pr_val_ens = np.zeros(len(df_val), dtype=np.float64)
+    key_metrics = ["eng_global_auc", "eng_pr_auc", "eng_within_user_auc", "eng_within_user_auc_norepeat",
+                   "deep_global_auc", "deep_within_user_auc", "deep_acc_05", "rel_nmae", "rel_spearman"]
 
-    pe_ens_tr = np.zeros(len(df_te), dtype=np.float64)
-    pd_ens_tr = np.zeros(len(df_te), dtype=np.float64)
-    pr_ens_tr = np.zeros(len(df_te), dtype=np.float64)
-    gates_ens_tr = np.zeros((len(df_te), 3, 5), dtype=np.float64)
+    def run_seeds(model_type: str):
+        runs = []
+        val_ens = [np.zeros(len(df_val), dtype=np.float64) for _ in range(3)]
+        te_ens = [np.zeros(len(df_te), dtype=np.float64) for _ in range(3)]
+        g_ens = np.zeros((len(df_te), 3, 5), dtype=np.float64) if model_type != "single_mlp" else None
+        for sd in seeds:
+            t1 = time.time()
+            r = train_one_model(model_type, tensors, df_tr, df_val, df_te, device, seed=sd)
+            runs.append({"seed": sd, "best_epoch": r["best_epoch"], "val": r["val"], "test": r["test"]})
+            for i in range(3):
+                val_ens[i] += r["val_preds"][i] / len(seeds)
+                te_ens[i] += r["test_preds"][i] / len(seeds)
+            if g_ens is not None:
+                g_ens += r["test_gates"] / len(seeds)
+            m = r["test"]
+            print(f"     {model_type:24s} seed={sd:4d} (ep={r['best_epoch']:2d}, {time.time()-t1:5.0f}s) | "
+                  f"Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
+                  f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}) | NMAE={m['rel_nmae']:.4f}", flush=True)
+        stats = {
+            k: {"mean": float(np.mean([x["test"][k] for x in runs])), "std": float(np.std([x["test"][k] for x in runs]))}
+            for k in key_metrics
+        }
+        return runs, stats, evaluate_predictions(df_val, *val_ens), evaluate_predictions(df_te, *te_ens), val_ens, te_ens, g_ens
 
-    print(f"\n[05] Training soft_gated_mmoe (GRU-Attn 5-Expert) across {len(seeds)} seeds (train-only + val early stop)...")
-    for sd in seeds:
-        r_sd = train_one_model("soft_gated_mmoe", tensors, df_tr, df_val, df_te, device, seed=sd)
-        seed_runs.append({"seed": sd, "best_epoch": r_sd["best_epoch"], "val": r_sd["val"], "test": r_sd["test"]})
-        pe_val_ens += r_sd["val_preds"][0] / len(seeds)
-        pd_val_ens += r_sd["val_preds"][1] / len(seeds)
-        pr_val_ens += r_sd["val_preds"][2] / len(seeds)
-        pe_ens_tr += r_sd["test_preds"][0] / len(seeds)
-        pd_ens_tr += r_sd["test_preds"][1] / len(seeds)
-        pr_ens_tr += r_sd["test_preds"][2] / len(seeds)
-        gates_ens_tr += r_sd["test_gates"] / len(seeds)
-        m = r_sd["test"]
-        print(f"     MMoE seed={sd:4d} (ep={r_sd['best_epoch']:2d}) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
-              f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}, Acc={m['deep_acc_05']*100:.2f}%) | NMAE={m['rel_nmae']:.4f}")
+    ladder_labels = {
+        "single_mlp": f"单塔多任务 MLP（{n_full} 维全特征直接拼接）",
+        "fixed_blend_dual_expert": "固定权重 5 专家网络（含 GRU-Attn，无样本级门控）",
+        "soft_gated_mmoe": "GRU-Attn 三时间尺度软门控 MMoE",
+    }
+    ladder_preds = {}
+    for mt, mlabel in ladder_labels.items():
+        print(f"\n[05] Training {mt} x {len(seeds)} seeds (train-only + val early stop)...", flush=True)
+        runs, stats, ens_val, ens_te, val_ens, te_ens, g_ens = run_seeds(mt)
+        ladder_preds[mt] = te_ens
+        print(f"  >> {mt} 3-seed ensemble (train-only) | Eng={ens_te['eng_global_auc']:.4f} (WU={ens_te['eng_within_user_auc']:.4f}, "
+              f"PR={ens_te['eng_pr_auc']:.4f}) | Deep={ens_te['deep_global_auc']:.4f} (WU={ens_te['deep_within_user_auc']:.4f}) | "
+              f"NMAE={ens_te['rel_nmae']:.4f} | seed-mean WU={stats['eng_within_user_auc']['mean']:.4f}±{stats['eng_within_user_auc']['std']:.4f}", flush=True)
+        if mt == "soft_gated_mmoe":
+            seed_runs = runs
+            mmoe_val_ens = val_ens
+            gates_ens_tr = g_ens
+            out_json["models"]["soft_gated_mmoe_single_mean"] = {
+                "label": f"{mlabel}（3 种子均值，train-only）", "seed_stats": stats, "seeds": runs,
+            }
+            out_json["models"]["soft_gated_mmoe_tronly"] = {
+                "label": f"{mlabel}（3 种子集成，train-only）", "val": ens_val, "test": ens_te,
+            }
+        else:
+            out_json["models"][mt] = {
+                "label": f"{mlabel}（3 种子集成，train-only）",
+                "protocol": "3 seeds × train-only × val early stop",
+                "best_epochs": [x["best_epoch"] for x in runs],
+                "seed_stats": stats,
+                "seeds": runs,
+                "val": ens_val,
+                "test": ens_te,
+            }
+    out_json["protocol_note"] = (
+        "单塔 MLP、固定权重 5 专家与软门控 MMoE 均使用相同 3 个种子、只在 train 上训练并以 val 早停，"
+        "test 列为 3 种子集成；与 GBDT 融合的 soft_gated_mmoe 为按 val 锁定轮数在 train+val 上重训的版本。"
+    )
+    np.savez_compressed(
+        OUT_RES / "mmoe_ladder_test_preds.npz",
+        **{f"{mt}__{t}": np.asarray(v[i], dtype=np.float32) for mt, v in ladder_preds.items() for i, t in enumerate(("eng", "deep", "rel"))},
+        **{f"soft_gated_mmoe_val__{t}": np.asarray(mmoe_val_ens[i], dtype=np.float32) for i, t in enumerate(("eng", "deep", "rel"))},
+    )
 
-    mmoe_tronly_te = evaluate_predictions(df_te, pe_ens_tr, pd_ens_tr, pr_ens_tr)
-    print(f"  >> MMoE 3-Seed (train-only) | Eng={mmoe_tronly_te['eng_global_auc']:.4f} (WU={mmoe_tronly_te['eng_within_user_auc']:.4f}, PR={mmoe_tronly_te['eng_pr_auc']:.4f}) | "
-          f"Deep={mmoe_tronly_te['deep_global_auc']:.4f} (WU={mmoe_tronly_te['deep_within_user_auc']:.4f}, Acc={mmoe_tronly_te['deep_acc_05']*100:.2f}%) | NMAE={mmoe_tronly_te['rel_nmae']:.4f}")
-
-    # 3b. Causal train+val refit (strictly <= 11/02) using exact val-locked best epochs!
-    print("\n[05] Refitting 3-seed GRU-Attn MMoE on train+val (<=11/02, strictly causal) for locked best epochs...")
+    # 3b. Causal train+val refit (strictly <= 11/02) using exact val-locked best epochs
+    print("\n[05] Refitting 3-seed GRU-Attn MMoE on train+val (<=11/02, strictly causal) for locked best epochs...", flush=True)
     pe_ens = np.zeros(len(df_te), dtype=np.float64)
     pd_ens = np.zeros(len(df_te), dtype=np.float64)
     pr_ens = np.zeros(len(df_te), dtype=np.float64)
     gates_ens = np.zeros((len(df_te), 3, 5), dtype=np.float64)
+    refit_models = []
     for sr in seed_runs:
-        pe_rf, pd_rf, pr_rf, g_rf = refit_trainval_mmoe(
+        t1 = time.time()
+        pe_rf, pd_rf, pr_rf, g_rf, mdl = refit_trainval_mmoe(
             tensors, df_tr, df_val, df_te, device, seed=sr["seed"], n_epochs=max(8, sr["best_epoch"])
         )
+        refit_models.append(mdl)
         pe_ens += pe_rf / len(seeds)
         pd_ens += pd_rf / len(seeds)
         pr_ens += pr_rf / len(seeds)
         gates_ens += g_rf / len(seeds)
+        print(f"     refit seed={sr['seed']:4d} ({max(8, sr['best_epoch'])} epochs, {time.time()-t1:.0f}s)", flush=True)
 
     mmoe_ens_te = evaluate_predictions(df_te, pe_ens, pd_ens, pr_ens)
-    key_metrics = ["eng_global_auc", "eng_pr_auc", "eng_within_user_auc", "deep_global_auc", "deep_within_user_auc", "deep_acc_05", "rel_nmae", "rel_spearman"]
-    seed_stats = {
-        k: {
-            "mean": float(np.mean([sr["test"][k] for sr in seed_runs])),
-            "std": float(np.std([sr["test"][k] for sr in seed_runs])),
-        }
-        for k in key_metrics
-    }
-    out_json["models"]["soft_gated_mmoe_single_mean"] = {
-        "label": "GRU-Attn 三时间尺度软门控 MMoE（3 种子均值，train-only）",
-        "seed_stats": seed_stats,
-        "seeds": seed_runs,
-    }
-    out_json["models"]["soft_gated_mmoe_tronly"] = {
-        "label": "GRU-Attn 三时间尺度软门控 MMoE（3 种子集成，train-only）",
-        "test": mmoe_tronly_te,
-    }
     out_json["models"]["soft_gated_mmoe"] = {
         "label": "GRU-Attn 三时间尺度软门控 MMoE（3 种子因果重训集成）",
         "test": mmoe_ens_te,
     }
+    out_json["n_params_soft_gated_mmoe"] = int(sum(p.numel() for p in refit_models[0].parameters()))
     out_json["business_lift"]["soft_gated_mmoe"] = evaluate_business_lift(df_te, pe_ens, pd_ens)
     print(f"  >> MMoE 3-Seed (Refit<=11/2)| Eng={mmoe_ens_te['eng_global_auc']:.4f} (WU={mmoe_ens_te['eng_within_user_auc']:.4f}, PR={mmoe_ens_te['eng_pr_auc']:.4f}) | "
-          f"Deep={mmoe_ens_te['deep_global_auc']:.4f} (WU={mmoe_ens_te['deep_within_user_auc']:.4f}, Acc={mmoe_ens_te['deep_acc_05']*100:.2f}%) | NMAE={mmoe_ens_te['rel_nmae']:.4f}")
+          f"Deep={mmoe_ens_te['deep_global_auc']:.4f} (WU={mmoe_ens_te['deep_within_user_auc']:.4f}, Acc={mmoe_ens_te['deep_acc_05']*100:.2f}%) | NMAE={mmoe_ens_te['rel_nmae']:.4f}", flush=True)
 
-    # 4. Parameter-free 50/50 Hybrid Ensemble (GBDT + GRU-Attn MMoE, zero tuning / zero peeking!)
-    gb_path = OUT_RES / "gbdt_test_preds.npz"
-    if gb_path.exists():
-        gb_npz = np.load(gb_path)
-        bw = {"w_gbdt_eng": 0.50, "w_gbdt_deep": 0.50, "w_gbdt_rel": 0.50}
-        out_json["blend_weights"] = bw
-        print(f"\n[05] Parameter-free 50/50 equal fusion: Eng_GBDT={bw['w_gbdt_eng']:.2f}, Deep_GBDT={bw['w_gbdt_deep']:.2f}, Rel_GBDT={bw['w_gbdt_rel']:.2f}")
+    # 4. 融合：主结果为预先固定的 50/50；val 寻优权重作为敏感性分析
+    gb_npz = np.load(OUT_RES / "gbdt_test_preds.npz")
+    gb_val_npz = np.load(OUT_RES / "gbdt_val_preds.npz")
+    bw = {"w_gbdt_eng": 0.50, "w_gbdt_deep": 0.50, "w_gbdt_rel": 0.50}
+    out_json["blend_weights"] = bw
 
-        pe_hyb = bw["w_gbdt_eng"] * gb_npz["p_eng"] + (1.0 - bw["w_gbdt_eng"]) * pe_ens
-        pd_hyb = bw["w_gbdt_deep"] * gb_npz["p_deep"] + (1.0 - bw["w_gbdt_deep"]) * pd_ens
-        pr_hyb = bw["w_gbdt_rel"] * gb_npz["p_rel"] + (1.0 - bw["w_gbdt_rel"]) * pr_ens
-        hyb_te = evaluate_predictions(df_te, pe_hyb, pd_hyb, pr_hyb)
-        out_json["models"]["hybrid_gbdt_mmoe"] = {
-            "label": "深度 GBDT + GRU-Attn MMoE 等权互补融合",
-            "blend_weights": bw,
-            "test": hyb_te,
-        }
-        out_json["business_lift"]["gbdt_full"] = evaluate_business_lift(df_te, gb_npz["p_eng"], gb_npz["p_deep"])
-        out_json["business_lift"]["hybrid_gbdt_mmoe"] = evaluate_business_lift(df_te, pe_hyb, pd_hyb)
-        bl = out_json["business_lift"]["hybrid_gbdt_mmoe"]
-        print(f"  >> Hybrid GBDT+MMoE  | Eng={hyb_te['eng_global_auc']:.4f} (WU={hyb_te['eng_within_user_auc']:.4f}, PR={hyb_te['eng_pr_auc']:.4f}) | "
-              f"Deep={hyb_te['deep_global_auc']:.4f} (WU={hyb_te['deep_within_user_auc']:.4f}, Acc={hyb_te['deep_acc_05']*100:.2f}%) | NMAE={hyb_te['rel_nmae']:.4f}")
-        print(f"  >> Business Lift (Hybrid): Top1%={bl['engage_topk']['top_1pct']['hit_rate']*100:.2f}% ({bl['engage_topk']['top_1pct']['lift']:.1f}x) | "
-              f"Top5%={bl['engage_topk']['top_5pct']['hit_rate']*100:.2f}% ({bl['engage_topk']['top_5pct']['lift']:.1f}x) | "
-              f"Within-User Top20/Bot20={bl['engage_within_user_ratio']:.2f}x | Deep Top10%={bl['deep_top10_rate']*100:.2f}% vs Bot20%={bl['deep_bot20_rate']*100:.2f}%")
-        cases = extract_case_studies(df_te, pe_ens, pd_ens, pr_ens, gates_ens, gb_npz)
-        with open(OUT_RES / "case_studies.json", "w", encoding="utf-8") as f:
-            json.dump(cases, f, ensure_ascii=False, indent=2)
-        print(f"[05] Saved {len(cases)} real case studies to {OUT_RES / 'case_studies.json'}")
+    def blend(w):
+        return (
+            w["w_gbdt_eng"] * gb_npz["p_eng"] + (1.0 - w["w_gbdt_eng"]) * pe_ens,
+            w["w_gbdt_deep"] * gb_npz["p_deep"] + (1.0 - w["w_gbdt_deep"]) * pd_ens,
+            w["w_gbdt_rel"] * gb_npz["p_rel"] + (1.0 - w["w_gbdt_rel"]) * pr_ens,
+        )
 
-    # 5. Gate analysis & save preds
+    pe_hyb, pd_hyb, pr_hyb = blend(bw)
+    hyb_te = evaluate_predictions(df_te, pe_hyb, pd_hyb, pr_hyb)
+    out_json["models"]["hybrid_gbdt_mmoe"] = {
+        "label": "深度 GBDT + GRU-Attn MMoE 等权融合（50/50，预先固定）",
+        "blend_weights": bw,
+        "test": hyb_te,
+    }
+
+    bw_val = tune_blend_weights_on_val(
+        df_val, {"p_eng": gb_val_npz["p_eng"], "p_deep": gb_val_npz["p_deep"], "p_rel": gb_val_npz["p_rel"]}, tuple(mmoe_val_ens)
+    )
+    pe_hv, pd_hv, pr_hv = blend(bw_val)
+    out_json["blend_weights_val_tuned"] = bw_val
+    out_json["models"]["hybrid_gbdt_mmoe_valtuned"] = {
+        "label": "深度 GBDT + GRU-Attn MMoE（按 val 寻优的逐任务融合权重，敏感性分析）",
+        "blend_weights": bw_val,
+        "note": "权重在 val 上用 train-only 模型寻优后套用到 train+val 重训模型；MMoE 的 val 预测来自以 val 早停的模型，对 MMoE 略偏乐观。",
+        "test": evaluate_predictions(df_te, pe_hv, pd_hv, pr_hv),
+    }
+    out_json["business_lift"]["gbdt_full"] = evaluate_business_lift(df_te, gb_npz["p_eng"], gb_npz["p_deep"])
+    out_json["business_lift"]["hybrid_gbdt_mmoe"] = evaluate_business_lift(df_te, pe_hyb, pd_hyb)
+    bl = out_json["business_lift"]["hybrid_gbdt_mmoe"]
+    print(f"\n[05] Fusion 50/50 vs val-tuned GBDT weights: eng={bw_val['w_gbdt_eng']:.2f}, deep={bw_val['w_gbdt_deep']:.2f}, rel={bw_val['w_gbdt_rel']:.2f}")
+    print(f"  >> Hybrid GBDT+MMoE  | Eng={hyb_te['eng_global_auc']:.4f} (WU={hyb_te['eng_within_user_auc']:.4f}, PR={hyb_te['eng_pr_auc']:.4f}) | "
+          f"Deep={hyb_te['deep_global_auc']:.4f} (WU={hyb_te['deep_within_user_auc']:.4f}, Acc={hyb_te['deep_acc_05']*100:.2f}%) | NMAE={hyb_te['rel_nmae']:.4f}")
+    hv = out_json["models"]["hybrid_gbdt_mmoe_valtuned"]["test"]
+    print(f"  >> Hybrid val-tuned  | Eng={hv['eng_global_auc']:.4f} (WU={hv['eng_within_user_auc']:.4f}, PR={hv['eng_pr_auc']:.4f}) | "
+          f"Deep WU={hv['deep_within_user_auc']:.4f} | NMAE={hv['rel_nmae']:.4f}")
+    print(f"  >> Business Lift (Hybrid): Top1%={bl['engage_topk']['top_1pct']['hit_rate']*100:.2f}% ({bl['engage_topk']['top_1pct']['lift']:.1f}x, "
+          f"{bl['engage_topk']['top_1pct']['n_users']} users) | Top5%={bl['engage_topk']['top_5pct']['hit_rate']*100:.2f}% | "
+          f"Within-User Top20/Bot20={bl['engage_within_user_ratio']:.2f}x", flush=True)
+
+    cases = extract_case_studies(df_te, pe_ens, pd_ens, pr_ens, gates_ens, gb_npz["p_eng"], pe_hyb)
+    with open(OUT_RES / "case_studies.json", "w", encoding="utf-8") as f:
+        json.dump(cases, f, ensure_ascii=False, indent=2)
+    print(f"[05] Saved {len(cases)} case studies (median-of-category selection) to {OUT_RES / 'case_studies.json'}")
+
+    # 5. 门控分析 + 专家屏蔽忠实度检验
     gate_analysis = analyze_gates(df_te, gates_ens)
+    print("\n[05] Expert-masking faithfulness analysis on the refit ensemble...", flush=True)
+    gate_analysis["expert_masking"] = expert_masking_analysis(refit_models, tensors, df_te, gates_ens)
+    gate_analysis["train_only_overall_mean_by_task"] = {
+        tn: {EXPERTS[ei]: float(gates_ens_tr[:, ti, ei].mean()) for ei in range(5)} for ti, tn in enumerate(TASKS)
+    }
     with open(OUT_RES / "mmoe_gate_analysis.json", "w", encoding="utf-8") as f:
         json.dump(gate_analysis, f, ensure_ascii=False, indent=2)
 
+    gate_cols = {}
+    for ti, tshort in enumerate(("eng", "deep", "rel")):
+        for ei, eshort in enumerate(("rt", "short", "long", "cross", "content")):
+            gate_cols[f"g_{tshort}_{eshort}"] = gates_ens[:, ti, ei].astype(np.float32)
     gate_df = pd.DataFrame({
         "uid": df_te["uid"].values,
         "date": df_te["date"].values,
@@ -782,14 +950,14 @@ def main():
         "rt_prev1_eng": df_te["rt_prev1_eng"].values,
         "rt_skip_streak": df_te["rt_skip_streak"].values,
         "sem_drift_sh_lg": df_te["sem_drift_sh_lg"].values,
+        "is_repeat_exposure": df_te["is_repeat_exposure"].values,
         "p_eng_mmoe": pe_ens.astype(np.float32),
         "p_deep_mmoe": pd_ens.astype(np.float32),
         "p_rel_mmoe": pr_ens.astype(np.float32),
-        "g_eng_rt": gates_ens[:, 0, 0].astype(np.float32),
-        "g_eng_short": gates_ens[:, 0, 1].astype(np.float32),
-        "g_eng_long": gates_ens[:, 0, 2].astype(np.float32),
-        "g_eng_cross": gates_ens[:, 0, 3].astype(np.float32),
-        "g_eng_content": gates_ens[:, 0, 4].astype(np.float32),
+        "p_eng_hybrid": pe_hyb.astype(np.float32),
+        "p_deep_hybrid": pd_hyb.astype(np.float32),
+        "p_rel_hybrid": pr_hyb.astype(np.float32),
+        **gate_cols,
     })
     gate_df.to_parquet(OUT_RES / "mmoe_test_preds_and_gates.parquet", index=False)
 

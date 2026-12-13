@@ -1,9 +1,9 @@
 """
 共享评估工具与统一特征分组定义（三时间尺度升级版）
 --------------------------------------------------
-涵盖：实时会话（分钟级，100%零泄露）× 短期习惯（近 3 天）× 长期人格（前 25 天）
+涵盖：实时会话（分钟级，只用曝光前已结束的行为）× 短期习惯（近 3 天）× 长期人格（前 25 天）
       × 跨场景行为与语义 × 静态画像 × 多模态内容上下文。
-确保所有基线、消融、三时间尺度 MMoE 与五折冷启动使用完全一致的无泄露口径与多维/业务指标。
+确保所有基线、消融、三时间尺度 MMoE 与五折未见用户泛化使用完全一致的无泄露口径与多维/业务指标。
 """
 
 from collections import defaultdict
@@ -26,12 +26,24 @@ INTRINSIC_COLS = [
     "hour_sin", "hour_cos", "dow", "is_weekend",
 ]
 
+# ---------------------------------------------------------------------------------------------
+# 视频全站计数的“本人本次行为”泄露修正（见 outputs/results/robustness_audit.json → counter_leakage）
+#   context 中的 like/complete_play/reduce_similar 等计数是在退出时刻快照的，已经包含当前用户本次的
+#   点赞 / 完播 / 减少推荐：低曝光视频（≤200 次播放）中 P(like_cnt≥1 | 本人点赞) = 100%，
+#   而 like_cnt=0 的 21,760 条里本人点赞 0 条。
+#   处理：用本行自身标签扣除本人本次行为，重建“曝光前”计数（remove_own_action_from_counters）；
+#   评论/分享/收藏/关注/下载的逐动作标签不在内置特征表中、无法扣除，这 5 类计数及其比率不进入任何模型。
+#   report_cnt 无对应标签、无法核验，保留并在报告中注明为残余风险。
+# ---------------------------------------------------------------------------------------------
+OWN_ACTION_UNCORRECTABLE_COLS = [
+    "pop_log_comment", "pop_log_share", "pop_log_collect", "pop_log_follow", "pop_log_download",
+    "pop_comm_rate", "pop_collect_rate", "pop_share_rate", "pop_follow_rate", "pop_download_rate",
+]
+
 POP_COLS = [
-    "pop_log_show", "pop_log_play", "pop_log_like", "pop_log_comment",
-    "pop_log_comp", "pop_log_share", "pop_log_collect", "pop_log_follow",
-    "pop_log_download", "pop_log_reduce_sim", "pop_log_report",
-    "pop_like_rate", "pop_comp_rate", "pop_comm_rate", "pop_collect_rate",
-    "pop_share_rate", "pop_follow_rate", "pop_download_rate",
+    "pop_log_show", "pop_log_play", "pop_log_like",
+    "pop_log_comp", "pop_log_reduce_sim", "pop_log_report",
+    "pop_like_rate", "pop_comp_rate",
     "pop_reduce_rate", "pop_report_rate", "pop_neg_pos_ratio",
     "pop_play_show_rate",
 ]
@@ -139,8 +151,45 @@ SEM_GATE_COLS = ["sem_has_video_vec", "sem_drift_sh_lg", "sem_sim_diff_sh_lg"]
 SEM_PCA_COLS = [f"sem_pca_{i:02d}" for i in range(32)]
 
 
+def remove_own_action_from_counters(df: pd.DataFrame) -> pd.DataFrame:
+    """重建曝光前计数：从退出时刻快照的 like / complete_play / reduce_similar 计数中扣除本人本次的
+    点赞 / 完播 / 不喜欢，并据此重算对数计数与比率（play/show 只多计本人 1 次、与标签无关，保持不变）。"""
+    if "pop_counters_own_action_removed" in df.columns:
+        return df
+
+    def counts(col: str) -> np.ndarray:
+        return np.round(np.expm1(df[col].values.astype(np.float64)))
+
+    play = counts("pop_log_play")
+    like = np.maximum(counts("pop_log_like") - df["y_like"].values, 0.0)
+    comp = np.maximum(counts("pop_log_comp") - df["y_comp"].values, 0.0)
+    reduce_ = np.maximum(counts("pop_log_reduce_sim") - df["y_dislike"].values, 0.0)
+    report = counts("pop_log_report")
+
+    df = df.copy()
+    df["pop_log_like"] = np.log1p(like).astype(np.float32)
+    df["pop_log_comp"] = np.log1p(comp).astype(np.float32)
+    df["pop_log_reduce_sim"] = np.log1p(reduce_).astype(np.float32)
+    df["pop_like_rate"] = (like / (play + 20.0)).astype(np.float32)
+    df["pop_comp_rate"] = (comp / (play + 20.0)).astype(np.float32)
+    df["pop_reduce_rate"] = (reduce_ / (play + 20.0)).astype(np.float32)
+    df["pop_neg_pos_ratio"] = ((reduce_ + 5.0 * report) / (like + 10.0)).astype(np.float32)
+    df = df.drop(columns=[c for c in OWN_ACTION_UNCORRECTABLE_COLS if c in df.columns])
+    df["pop_counters_own_action_removed"] = np.int8(1)
+    return df
+
+
+def repeat_exposure_mask(df: pd.DataFrame) -> np.ndarray:
+    """重复曝光：当前视频文本与“上一条互动视频”或“最近 5 条正反馈视频”之一完全相同（BGE 余弦 ≥ 0.999）。
+    2025-11-01 起此类样本占比从约 0.6% 跳升到约 7%（日志口径突变），主要指标需同时报告剔除它们后的结果。"""
+    has_txt = df["text_id"].values > 0
+    dup_last = (df["rt_sem_has_last_eng"].values > 0.5) & (df["rt_sem_sim_last_eng"].values >= 0.999)
+    dup_r5 = (df["rt_sem_has_r5_pos"].values > 0.5) & (df["rt_sem_max_r5_pos"].values >= 0.999)
+    return has_txt & (dup_last | dup_r5)
+
+
 def add_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
-    """构造 18 维物理期望相对时长 & 用户-视频高阶比值交叉特征（严格基于因果曝光前特征，零泄露）。"""
+    """构造 18 维物理期望相对时长 & 用户-视频高阶比值交叉特征（只基于曝光前特征）。"""
     dur = np.maximum(df["duration"].values.astype(np.float32), 1.0)
     log_dur = df["log_duration"].values.astype(np.float32)
 
@@ -173,12 +222,14 @@ def add_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_full_dataframe() -> tuple[pd.DataFrame, list[str]]:
-    """加载表格特征、GPU 中文文本语义特征、零泄露实时会话特征与物理交叉特征。"""
+    """加载表格特征、GPU 中文文本语义特征、只用曝光前行为的实时会话特征与物理交叉特征。"""
     tab = pd.read_parquet(OUT_DATA / "dataset_tabular.parquet")
     txt = pd.read_parquet(OUT_DATA / "text_features.parquet")
     rt = pd.read_parquet(OUT_DATA / "realtime_features.parquet")
     assert len(tab) == len(txt) == len(rt), f"Row mismatch: {len(tab)} vs {len(txt)} vs {len(rt)}"
     df = pd.concat([tab.reset_index(drop=True), txt.reset_index(drop=True), rt.reset_index(drop=True)], axis=1)
+    df = remove_own_action_from_counters(df)
+    df["is_repeat_exposure"] = repeat_exposure_mask(df).astype(np.int8)
     df = add_interaction_features(df)
     prof_cols = sorted([c for c in df.columns if c.startswith("prof_")])
     return df, prof_cols
@@ -246,20 +297,91 @@ def get_feature_sets(prof_cols: list[str]) -> dict[str, list[str]]:
     }
 
 
-def within_user_auc(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> tuple[float, int]:
+def per_user_auc(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> dict:
+    """逐用户 AUC：{uid: (auc, n_rows)}，仅保留样本数 ≥ min_rows 且正负例都存在的用户。"""
     by_u = defaultdict(list)
     for u, yt, yp in zip(uids, y_true, y_pred):
         by_u[u].append((int(yt), float(yp)))
-    aucs = []
-    for lst in by_u.values():
+    out = {}
+    for u, lst in by_u.items():
         if len(lst) < min_rows:
             continue
         yt_u = [x[0] for x in lst]
         s = sum(yt_u)
         if s == 0 or s == len(yt_u):
             continue
-        aucs.append(float(roc_auc_score(yt_u, [x[1] for x in lst])))
+        out[u] = (float(roc_auc_score(yt_u, [x[1] for x in lst])), len(lst))
+    return out
+
+
+def within_user_auc(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> tuple[float, int]:
+    pu = per_user_auc(uids, y_true, y_pred, min_rows)
+    aucs = [a for a, _ in pu.values()]
     return (float(np.mean(aucs)) if aucs else float("nan")), len(aucs)
+
+
+def within_user_auc_weighted(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> float:
+    """按用户样本量加权的 GAUC（工业界常用口径），与等权的 Within-User AUC 一起报告。"""
+    pu = per_user_auc(uids, y_true, y_pred, min_rows)
+    if not pu:
+        return float("nan")
+    a = np.array([v[0] for v in pu.values()])
+    w = np.array([v[1] for v in pu.values()], dtype=np.float64)
+    return float(np.sum(a * w) / np.sum(w))
+
+
+def bootstrap_mean_ci(values: np.ndarray, n_boot: int = 2000, seed: int = 0, alpha: float = 0.05) -> tuple[float, float, float]:
+    """对“每个用户一个值”的数组按用户重抽样，返回 (均值, 下界, 上界)。"""
+    values = np.asarray(values, dtype=np.float64)
+    if len(values) == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    means = values[rng.integers(0, len(values), size=(n_boot, len(values)))].mean(axis=1)
+    return float(values.mean()), float(np.quantile(means, alpha / 2)), float(np.quantile(means, 1 - alpha / 2))
+
+
+def within_user_auc_ci(uids, y_true, y_pred, min_rows: int = 20, n_boot: int = 2000, seed: int = 0) -> dict:
+    pu = per_user_auc(uids, y_true, y_pred, min_rows)
+    m, lo, hi = bootstrap_mean_ci(np.array([v[0] for v in pu.values()]), n_boot, seed)
+    return {"mean": m, "ci_low": lo, "ci_high": hi, "n_users": len(pu)}
+
+
+def paired_within_user_test(uids, y_true, p_a, p_b, min_rows: int = 20, n_boot: int = 2000, seed: int = 0) -> dict:
+    """A 与 B 的用户内 AUC 配对比较：按用户重抽样的差值置信区间 + Wilcoxon 符号秩检验。"""
+    from scipy.stats import wilcoxon
+
+    pa = per_user_auc(uids, y_true, p_a, min_rows)
+    pb = per_user_auc(uids, y_true, p_b, min_rows)
+    users = sorted(set(pa) & set(pb))
+    d = np.array([pa[u][0] - pb[u][0] for u in users])
+    m, lo, hi = bootstrap_mean_ci(d, n_boot, seed)
+    p_w = float(wilcoxon(d).pvalue) if len(d) > 0 and np.any(d != 0) else 1.0
+    return {
+        "diff": m, "ci_low": lo, "ci_high": hi, "n_users": len(users),
+        "share_users_a_better": float((d > 0).mean()) if len(d) else float("nan"),
+        "wilcoxon_p": p_w,
+        "significant_95": bool(lo > 0 or hi < 0),
+    }
+
+
+def cluster_bootstrap_metric_diff(uids, y_true, p_a, p_b, metric: str = "roc_auc", n_boot: int = 300, seed: int = 0) -> dict:
+    """全局指标（ROC-AUC / PR-AUC）差值的用户级整群 bootstrap 置信区间。"""
+    fn = roc_auc_score if metric == "roc_auc" else average_precision_score
+    uids = np.asarray(uids)
+    y_true = np.asarray(y_true)
+    p_a = np.asarray(p_a, dtype=np.float64)
+    p_b = np.asarray(p_b, dtype=np.float64)
+    uniq = np.unique(uids)
+    idx_by_u = {u: np.where(uids == u)[0] for u in uniq}
+    rng = np.random.default_rng(seed)
+    diffs = []
+    for _ in range(n_boot):
+        ii = np.concatenate([idx_by_u[u] for u in rng.choice(uniq, len(uniq), replace=True)])
+        if 0 < y_true[ii].sum() < len(ii):
+            diffs.append(fn(y_true[ii], p_a[ii]) - fn(y_true[ii], p_b[ii]))
+    point = float(fn(y_true, p_a) - fn(y_true, p_b))
+    lo, hi = float(np.quantile(diffs, 0.025)), float(np.quantile(diffs, 0.975))
+    return {"diff": point, "ci_low": lo, "ci_high": hi, "n_boot": len(diffs), "significant_95": bool(lo > 0 or hi < 0)}
 
 
 def within_user_spearman(uids: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray, min_rows: int = 20) -> tuple[float, int]:
@@ -291,12 +413,18 @@ def evaluate_business_lift(df_sub: pd.DataFrame, p_eng: np.ndarray, p_deep: np.n
     base_d = float(yd.mean())
 
     ord_e = np.argsort(-pe)
+    uids_all = df_sub["uid"].values
     topk_eng = {}
     for pct in (1, 5, 10, 20, 30, 50):
         k = max(1, int(n * pct / 100.0))
         hr = float(ye[ord_e[:k]].mean())
         rec = float(ye[ord_e[:k]].sum() / max(ye.sum(), 1))
-        topk_eng[f"top_{pct}pct"] = {"k": k, "hit_rate": hr, "lift": hr / max(base_e, 1e-9), "recall": rec}
+        vc = pd.Series(uids_all[ord_e[:k]]).value_counts()
+        topk_eng[f"top_{pct}pct"] = {
+            "k": k, "hit_rate": hr, "lift": hr / max(base_e, 1e-9), "recall": rec,
+            # 全局 Top-K 往往被少数高互动用户占据：同时报告覆盖用户数与前 10 名用户占比
+            "n_users": int(vc.size), "top10_user_share": float(vc.iloc[:10].sum() / k),
+        }
     bot50_e = float(ye[ord_e[n // 2:]].mean())
 
     ord_d = np.argsort(-pd_)
@@ -347,7 +475,8 @@ def evaluate_predictions(
     p_rel: np.ndarray,
     p_comp: np.ndarray = None,
 ) -> dict:
-    """统一评估三项主任务（显式互动、深度观看、连续相对时长 NMAE）+ 辅助完播任务。"""
+    """统一评估三项主任务（显式互动、深度观看、连续相对时长 NMAE）+ 辅助完播任务。
+    若 df_sub 带有 is_repeat_exposure 列，额外给出剔除重复曝光样本后的核心指标（键名后缀 _norepeat）。"""
     uids = df_sub["uid"].values
     ye = df_sub["y_engage"].values.astype(np.int32)
     yd = df_sub["y_deep10"].values.astype(np.int32)
@@ -371,11 +500,13 @@ def evaluate_predictions(
         "eng_pr_auc": float(average_precision_score(ye, p_eng_c)),
         "eng_within_user_auc": wu_e,
         "eng_within_users": int(wu_eu),
+        "eng_gauc_weighted": within_user_auc_weighted(uids, ye, p_eng_c),
         "eng_brier": float(brier_score_loss(ye, p_eng_c)),
         "deep_global_auc": float(roc_auc_score(yd, p_deep_c)),
         "deep_pr_auc": float(average_precision_score(yd, p_deep_c)),
         "deep_within_user_auc": wu_d,
         "deep_within_users": int(wu_du),
+        "deep_gauc_weighted": within_user_auc_weighted(uids, yd, p_deep_c),
         "deep_brier": float(brier_score_loss(yd, p_deep_c)),
         "deep_acc_05": float(((p_deep_c >= 0.5) == yd).mean()),
         "rel_nmae": rel_nmae,
@@ -383,6 +514,18 @@ def evaluate_predictions(
         "rel_within_user_spearman": wu_sp,
         "rel_within_users": int(wu_spu),
     }
+
+    if "is_repeat_exposure" in df_sub.columns:
+        keep = df_sub["is_repeat_exposure"].values == 0
+        if keep.sum() >= 200 and 0 < ye[keep].sum() < keep.sum():
+            kr = keep & valid_r
+            res["n_samples_norepeat"] = int(keep.sum())
+            res["eng_global_auc_norepeat"] = float(roc_auc_score(ye[keep], p_eng_c[keep]))
+            res["eng_pr_auc_norepeat"] = float(average_precision_score(ye[keep], p_eng_c[keep]))
+            res["eng_within_user_auc_norepeat"] = within_user_auc(uids[keep], ye[keep], p_eng_c[keep])[0]
+            res["deep_global_auc_norepeat"] = float(roc_auc_score(yd[keep], p_deep_c[keep]))
+            res["deep_within_user_auc_norepeat"] = within_user_auc(uids[keep], yd[keep], p_deep_c[keep])[0]
+            res["rel_nmae_norepeat"] = float(np.mean(np.abs(yr[kr] - p_rel_c[kr])))
 
     if p_comp is not None:
         yc = df_sub["y_comp"].values.astype(np.int32)

@@ -2,13 +2,18 @@
 模块 4（LightGBM 极速终极版）：4 倍训练集下的基线对比、12 组特征消融与深度多树集成 LightGBM
 ---------------------------------------------------------------------------------------------
 核心实验：
-  1. 启发式基线（仅用户长期历史均值）
+  1. 启发式基线：(a) 仅用户长期历史均值；(b) 实时会话强启发式（最近 10 条视频的互动/深看率）
   2. 线性基线（LR / Ridge 全特征）
-  3. 标准 LightGBM 全特征 + 12 组严格特征消融（全部采用同一树深与超参，严格公平）
+  3. 标准 LightGBM 全特征 + 12 组严格特征消融（全部采用同一树深与超参，严格公平）；
+     各组测试集预测保存到 ablation_test_preds.npz，供 10_significance_and_robustness.py 做用户级配对检验
   4. 旗舰深度 3 模型多样化 LightGBM 集成（leaf=63 / leaf=127 / extra_trees leaf=47，原生 L1 回归直击 NMAE）：
-     - Stage 1: 严格在 train 内部划分早停、不触碰 val，产出 100% 干净的 gbdt_val_preds.npz（供下游 MMoE 严格在验证集寻优融合权重）
+     - Stage 1: 严格在 train 内部划分早停、不触碰 val，产出不含 val 信息的 gbdt_val_preds.npz（供 05 做 val 寻优权重的敏感性分析）
      - Stage 2: 按锁定的最佳迭代轮数在 train+val (<=11/02，严格因果) 上全量重训，产出 gbdt_test_preds.npz
-  5. 跨场景实时序列局部切片 A/B 对照 + 反事实时间/顺序敏感度检验
+  5. 跨场景实时序列局部切片 A/B 对照（带用户级 bootstrap 置信区间）
+     + 反事实时间/顺序敏感度（在全部测试样本上扰动，属于“模型敏感度”，不是因果效应估计）
+
+口径说明：视频全站热度计数已扣除本人本次行为（utils_eval.remove_own_action_from_counters），
+评估同时给出剔除 11 月重复曝光样本后的指标（*_norepeat）。
 """
 
 import json
@@ -17,15 +22,18 @@ import warnings
 
 import lightgbm as lgb
 import numpy as np
+import pandas as pd
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from utils_eval import (
     OUT_RES,
+    cluster_bootstrap_metric_diff,
     evaluate_predictions,
     get_feature_sets,
     load_full_dataframe,
+    paired_within_user_test,
 )
 
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -101,7 +109,7 @@ def fit_eval_lgb(df_tr, df_val, df_te, cols, fit_comp=False):
 def fit_tuned_lgb_ensemble(df_tr, df_val, df_te, cols):
     """
     旗舰深度 3 模型多样化 LightGBM 集成（leaf=63 / leaf=127 / extra_trees leaf=47）：
-      Stage 1: 严格在 train 内部早停（完全不触碰 val），生成 val 预测用于零泄露验证集融合寻优
+      Stage 1: 严格在 train 内部早停（完全不触碰 val），生成 val 预测（主结果的融合权重固定 50/50，val 寻优权重只作敏感性分析）
       Stage 2: 使用锁定的精确迭代轮数在 train+val (<=11/02) 上因果重训，生成最终 11 月 test 预测
     """
     X_tr = df_tr[cols].values.astype(np.float32)
@@ -209,6 +217,7 @@ def fit_tuned_lgb_ensemble(df_tr, df_val, df_te, cols):
         te_refit_m,
         (pe_val_ens, pd_val_ens, pr_val_ens),
         (pe_te_refit, pd_te_refit, pr_te_refit, pc_te_refit),
+        (pe_te_tronly, pd_te_tronly, pr_te_tronly),
     )
 
 
@@ -238,6 +247,18 @@ def main():
     print(f"     Heuristic   | Eng AUC={heur_te['eng_global_auc']:.4f} (WU={heur_te['eng_within_user_auc']:.4f}, PR={heur_te['eng_pr_auc']:.4f}) | "
           f"Deep AUC={heur_te['deep_global_auc']:.4f} (WU={heur_te['deep_within_user_auc']:.4f}) | Rel NMAE={heur_te['rel_nmae']:.4f}")
 
+    # 1b. 强启发式：只看本次会话最近 10 条视频的互动率 / 深看率 / 相对时长中位数（不训练任何模型）
+    heur_rt = evaluate_predictions(
+        df_te,
+        df_te["rt_r10_eng_rate"].values,
+        df_te["rt_r10_deep10_rate"].values,
+        df_te["exp_rel_r10_med"].values,
+    )
+    results["baselines"]["heuristic_realtime_r10"] = {"label": "强启发式（最近 10 条视频互动/深看率）", "test": heur_rt}
+    print(f"     Heur RT-r10 | Eng AUC={heur_rt['eng_global_auc']:.4f} (WU={heur_rt['eng_within_user_auc']:.4f}, PR={heur_rt['eng_pr_auc']:.4f}) | "
+          f"Deep AUC={heur_rt['deep_global_auc']:.4f} (WU={heur_rt['deep_within_user_auc']:.4f}) | Rel NMAE={heur_rt['rel_nmae']:.4f}")
+    saved_preds = {}
+
     # 2. Linear Baseline (LR / Ridge)
     print(f"[04] Training Linear Baseline (LR / Ridge, {n_full}f)...")
     full_cols = fsets["full_all"]
@@ -259,12 +280,13 @@ def main():
         lr_deep.predict_proba(X_val)[:, 1],
         np.clip(rg_rel.predict(X_val), 0.0, 1.0),
     )
-    lr_te = evaluate_predictions(
-        df_te,
+    lr_te_preds = (
         lr_eng.predict_proba(X_te)[:, 1],
         lr_deep.predict_proba(X_te)[:, 1],
         np.clip(rg_rel.predict(X_te), 0.0, 1.0),
     )
+    lr_te = evaluate_predictions(df_te, *lr_te_preds)
+    saved_preds["linear_full"] = lr_te_preds
     results["baselines"]["linear_full"] = {"label": f"线性基线（LR / Ridge {n_full}维全特征）", "val": lr_val, "test": lr_te}
     print(f"     Linear Full | Eng AUC={lr_te['eng_global_auc']:.4f} (WU={lr_te['eng_within_user_auc']:.4f}, PR={lr_te['eng_pr_auc']:.4f}) | "
           f"Deep AUC={lr_te['deep_global_auc']:.4f} (WU={lr_te['deep_within_user_auc']:.4f}) | Rel NMAE={lr_te['rel_nmae']:.4f}")
@@ -278,7 +300,8 @@ def main():
 
     # 4. Flagship Tuned Multi-Depth LightGBM Ensemble (train-only val + causal train+val refit)
     print(f"\n[04] Training Flagship Tuned Multi-Depth LightGBM Ensemble (3 depths × causal train+val refit, {n_full}f)...")
-    t_val_m, t_te_tronly_m, t_te_refit_m, val_preds_t, te_preds_t = fit_tuned_lgb_ensemble(df_tr, df_val, df_te, full_cols)
+    t_val_m, t_te_tronly_m, t_te_refit_m, val_preds_t, te_preds_t, te_tronly_preds_t = fit_tuned_lgb_ensemble(df_tr, df_val, df_te, full_cols)
+    saved_preds["gbdt_tuned_tronly"] = te_tronly_preds_t
     results["baselines"]["gbdt_tuned_tronly"] = {"label": f"深度多树集成 LightGBM（{n_full}维，train-only）", "val": t_val_m, "test": t_te_tronly_m}
     results["baselines"]["gbdt_full"] = {"label": f"强树模型（深度多树集成 LightGBM · {n_full}维全特征）", "val": t_val_m, "test": t_te_refit_m}
     print(f"     LGBM Tuned (train-only) | Eng={t_te_tronly_m['eng_global_auc']:.4f} (WU={t_te_tronly_m['eng_within_user_auc']:.4f}, PR={t_te_tronly_m['eng_pr_auc']:.4f}) | "
@@ -300,7 +323,7 @@ def main():
     ablation_specs = [
         ("content_intrinsic_only", "1. 仅视频曝光前固有内容（无热度/无历史/无文本）"),
         ("content_only", "2. 仅视频内容上下文（含热度/负反馈，无个人历史）"),
-        ("content_plus_profile", "3. 视频内容 + 静态画像（零历史冷启动）"),
+        ("content_plus_profile", "3. 视频内容 + 静态画像（零历史）"),
         ("realtime_only", "4. 内容 + 画像 + 仅全场景实时序列（分钟级）"),
         ("short_only", "5. 内容 + 画像 + 仅短期历史（近 3 天）"),
         ("long_only", "6. 内容 + 画像 + 仅长期历史（前 25 天）"),
@@ -315,16 +338,24 @@ def main():
     no_rtx_preds = None
     for key, label in ablation_specs:
         if key == "full_all":
-            val_m, te_m = gb_val, gb_te
+            val_m, te_m, pr_k = gb_val, gb_te, gb_preds
         else:
             val_m, te_m, pr_k, _ = fit_eval_lgb(df_tr, df_val, df_te, fsets[key], fit_comp=False)
             if key == "no_rt_cross_seq":
                 no_rtx_preds = pr_k
+        saved_preds[f"abl_{key}"] = pr_k[:3]
         results["ablations"][key] = {"label": label, "n_features": len(fsets[key]), "val": val_m, "test": te_m}
         print(
             f"  {key:24s} ({len(fsets[key]):3d}f) | Eng={te_m['eng_global_auc']:.4f} (WU={te_m['eng_within_user_auc']:.4f}, PR={te_m['eng_pr_auc']:.4f}) | "
             f"Deep={te_m['deep_global_auc']:.4f} (WU={te_m['deep_within_user_auc']:.4f}) | NMAE={te_m['rel_nmae']:.4f}"
         )
+
+    # 测试集逐样本预测落盘（float32），供显著性脚本做用户级配对检验
+    np.savez_compressed(
+        OUT_RES / "ablation_test_preds.npz",
+        **{f"{k}__{t}": np.asarray(v[i], dtype=np.float32) for k, v in saved_preds.items() for i, t in enumerate(("eng", "deep", "rel"))},
+    )
+    print(f"[04] Saved per-row test predictions of {len(saved_preds)} models to {OUT_RES / 'ablation_test_preds.npz'}")
 
     # 6. Local Slice A/B Comparison: Without vs With Unified Cross-Scene Real-Time Order
     print("\n=== [04] Local Slice A/B Comparison (Without vs With Unified Cross-Scene Real-Time Order) ===")
@@ -344,21 +375,35 @@ def main():
         sub = df_te.loc[mask].reset_index(drop=True)
         m_old = evaluate_predictions(sub, no_rtx_preds[0][mask], no_rtx_preds[1][mask], no_rtx_preds[2][mask])
         m_new = evaluate_predictions(sub, gb_preds[0][mask], gb_preds[1][mask], gb_preds[2][mask])
-        slice_comp[skey] = {"label": slabel, "n": int(mask.sum()), "old_184f": m_old, "new_212f": m_new}
+        u_s, ye_s, yd_s = sub["uid"].values, sub["y_engage"].values, sub["y_deep10"].values
+        # 用户级整群 bootstrap：切片内的提升是否超出抽样波动
+        sig = {
+            "eng_global_auc_diff": cluster_bootstrap_metric_diff(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask], "roc_auc", n_boot=300, seed=1),
+            "eng_pr_auc_diff": cluster_bootstrap_metric_diff(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask], "pr_auc", n_boot=300, seed=2),
+            "deep_global_auc_diff": cluster_bootstrap_metric_diff(u_s, yd_s, gb_preds[1][mask], no_rtx_preds[1][mask], "roc_auc", n_boot=300, seed=3),
+            "eng_within_user_auc_diff": paired_within_user_test(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask]),
+        }
+        slice_comp[skey] = {
+            "label": slabel, "n": int(mask.sum()), "n_users": int(np.unique(u_s).size),
+            "without_rt_cross": m_old, "with_rt_cross": m_new, "significance": sig,
+        }
+        ea = sig["eng_global_auc_diff"]
         print(
             f"  {skey:16s} (n={mask.sum():5d}) | Eng AUC: {m_old['eng_global_auc']:.4f}->{m_new['eng_global_auc']:.4f} "
+            f"[Δ95%CI {ea['ci_low']:+.4f},{ea['ci_high']:+.4f}] "
             f"(PR: {m_old['eng_pr_auc']:.4f}->{m_new['eng_pr_auc']:.4f}) | "
             f"Deep AUC: {m_old['deep_global_auc']:.4f}->{m_new['deep_global_auc']:.4f} | "
             f"NMAE: {m_old['rel_nmae']:.4f}->{m_new['rel_nmae']:.4f}"
         )
     results["post_cross_slice_comparison"] = slice_comp
 
-    # 7. Counterfactual Timing/Order Sensitivity Check
-    print(f"\n=== [04] Counterfactual Timing & Order Sensitivity Test (LightGBM {n_full}f) ===")
+    # 7. Counterfactual Timing/Order Sensitivity Check（模型敏感度：在全部测试样本上做成对特征扰动）
+    print(f"\n=== [04] Counterfactual Timing & Order Sensitivity Test (LightGBM {n_full}f, all test rows) ===")
     m_eng_f, m_deep_f, m_rel_f = gb_models
-    sample_te = df_te.iloc[:5000].copy()
+    sample_te = df_te
     col_idx = {c: i for i, c in enumerate(full_cols)}
     X_base = sample_te[full_cols].values.astype(np.float32)
+    uid_s = sample_te["uid"].values
 
     def perturb_diff(updates_a: dict, updates_b: dict):
         Xa = X_base.copy()
@@ -369,6 +414,7 @@ def main():
             if k in col_idx: Xb[:, col_idx[k]] = v
         pe_a, pe_b = m_eng_f.predict_proba(Xa)[:, 1], m_eng_f.predict_proba(Xb)[:, 1]
         pd_a, pd_b = m_deep_f.predict_proba(Xa)[:, 1], m_deep_f.predict_proba(Xb)[:, 1]
+        per_user_eng = pd.Series(pe_a - pe_b).groupby(uid_s).mean()
         return {
             "mean_signed_diff_eng": float(np.mean(pe_a - pe_b)),
             "mean_abs_diff_eng": float(np.mean(np.abs(pe_a - pe_b))),
@@ -376,6 +422,8 @@ def main():
             "mean_signed_diff_deep": float(np.mean(pd_a - pd_b)),
             "mean_abs_diff_deep": float(np.mean(np.abs(pd_a - pd_b))),
             "p90_abs_diff_deep": float(np.percentile(np.abs(pd_a - pd_b), 90)),
+            "share_users_eng_up": float((per_user_eng > 0).mean()),
+            "relative_change_eng": float(np.mean(pe_a - pe_b) / max(np.mean(pe_b), 1e-9)),
         }
 
     sens = {
@@ -393,6 +441,12 @@ def main():
         ),
     }
     results["timing_order_sensitivity"] = sens
+    results["timing_order_sensitivity_meta"] = {
+        "n_rows": int(len(sample_te)),
+        "n_users": int(np.unique(uid_s).size),
+        "model": "gbdt_std (train-only)",
+        "interpretation": "成对扰动只反映模型学到的依赖方向与幅度（模型敏感度），不代表真实因果效应；扰动后的特征组合可能偏离真实分布。",
+    }
     for sk, sv in sens.items():
         print(f"  {sk:42s}: ΔEng={sv['mean_signed_diff_eng']*100:+.2f}% (|Δ| p90={sv['p90_abs_diff_eng']*100:.2f}%) | ΔDeep={sv['mean_signed_diff_deep']*100:+.2f}% (|Δ| p90={sv['p90_abs_diff_deep']*100:.2f}%)")
 
