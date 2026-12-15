@@ -21,7 +21,7 @@ for(const [idx,s] of p.slides.items.entries()){
  for(const [j,c] of meta[idx].charts.entries())await crop(c.x,c.y,c.w,c.h).png().toFile(dest+`p${String(num).padStart(2,'0')}_${j+1}.png`)
  if(num===12)await crop(93,206,1735,820).png().toFile(dest+'p12_architecture.png')
  if(num===24)await crop(93,219,1735,676).png().toFile(dest+'p24_systems.png')
- if([5,9,11,14,16,17,19,20,21,22,26,27].includes(num))await crop(93,216,1735,684).png().toFile(dest+`p${String(num).padStart(2,'0')}_panel.png`)
+ if([4,5,9,11,14,16,17,19,20,21,22,26,27].includes(num))await crop(93,216,1735,684).png().toFile(dest+`p${String(num).padStart(2,'0')}_panel.png`)
  }
  small.push({input:await item.clone().resize(400).png().toBuffer(),left:idx%4*410,top:Math.floor(idx/4)*235})
 }

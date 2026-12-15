@@ -6,8 +6,8 @@
 | 1 | 基于多时间尺度行为特征的短视频用户多维反馈预测研究 | — |
 | 2 | 目录 | — |
 | 3 | 数据分析与问题提出 | — |
-| 4 | 91 天内，六类场景共记录 211.95 万条事件 | — |
-| 5 | 怎样从原始日志构建一条预测样本？ | [图1](outputs/figures/defense_v4/p05_panel.png) |
+| 4 | 91 天内，六类场景共记录 211.95 万条事件 | [图1](outputs/figures/defense_v4/p04_panel.png) |
+| 5 | 不同类别的信息如何预处理并构建预测样本？ | [图1](outputs/figures/defense_v4/p05_panel.png) |
 | 6 | 最近 10 条的行为与下一条反馈有多大关系？ | [图1](outputs/figures/defense_v4/p06_1.png)　[图2](outputs/figures/defense_v4/p06_2.png) |
 | 7 | 只看最近几天，会遗漏长期习惯吗？ | [图1](outputs/figures/defense_v4/p07_1.png) |
 | 8 | 相似的文本，在不同场景下意味着同一种兴趣吗？ | [图1](outputs/figures/defense_v4/p08_1.png) |
@@ -28,7 +28,7 @@
 | 23 | 对比实验与研究结论 | — |
 | 24 | 与近期行为基线相比，本文模型的三项指标均有改善 | [图1](outputs/figures/defense_v4/p24_1.png)　[图2](outputs/figures/defense_v4/p24_2.png)　[图3](outputs/figures/defense_v4/p24_3.png)　[图4](outputs/figures/defense_v4/p24_systems.png) |
 | 25 | 专用监督模型与通用大模型零样本预测对照 | [图1](outputs/figures/defense_v4/p25_1.png) |
-| 26 | 面对未见用户，完整融合系统表现如何？ | [图1](outputs/figures/defense_v4/p26_panel.png) |
+| 26 | 面对未见用户，模型怎样预测当前视频的反馈？ | [图1](outputs/figures/defense_v4/p26_panel.png) |
 | 27 | 近期行为贡献最大，融合的额外收益集中在深看 | [图1](outputs/figures/defense_v4/p27_panel.png) |
 | 28 | 数据来源与研究分工 | — |
 
