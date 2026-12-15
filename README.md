@@ -1,36 +1,106 @@
-# OmniBehavior：快手用户短视频多维交互预测与跨场景行为分析
+# 基于多时间尺度行为特征的短视频用户多维反馈预测研究
 
-本仓库包含课程汇报《长周期跨场景视角下的快手用户短视频多维交互预测：内容语义、三时间尺度记忆与未见用户泛化》的完整可复现代码、全套核心特征表与序列张量、**8 张 300 DPI 主线叙事汇报图（`story_01`–`story_08`）+ 11 张技术附录原图（`fig00`–`fig10`）**、实验总报告以及大白话演讲主线指南。
+**推荐系统已经选好一条视频。给定这条视频和用户此前的行为，我们能否预测他会不会互动、会不会看满 10 秒，以及会看多大比例？** 本项目研究一次曝光后的用户反馈，不负责从视频库挑选下一条视频。
 
-> **复核修正版（dev 分支）**：复核中发现并修正了两处会抬高指标的数据问题（视频热度计数含本人本次行为；11 月重复曝光口径突变），统一了模型对比协议，并补充了用户级显著性检验与稳健性分析。所有数字均已按修正后的流程重跑，修正清单见 [experiment_report.md](experiment_report.md) 第〇节。
+我们用快手 OmniBehavior 中文日志做离线实验。最清楚的发现是，**最近几条视频的行为很有用**。只增加最近 10 条的六项统计，互动用户内 AUC 就从 0.6391 提高到 0.7224。进一步利用完整特征后，树模型本身已能很好地预测互动。把树模型与序列网络结合，最明确的额外收益出现在深看排序上。
 
----
+## 0. 第一次接手项目
 
-## 一、核心结果速览（11 月测试集，n=86,915，171 名用户）
+**负责 PPT 的同学从 [PPT 制作交接指南](PPT制作交接指南.md) 开始。** 直接编辑 [北邮版 V4 演示文稿（28 页）](outputs/OmniBehavior_BUPT_v4.pptx) 的副本即可。制作和排练不需要安装 Python、下载用户日志或重新训练。
 
-- **长周期跨场景数据与因果边界**：200 名快手用户 91 天、212 万条全场景日志，以连续平稳的短视频（194.5 万条）为主预测场景，融合搜索、商城、客服的跨场景上下文。禁用“播放退出时间戳”的相邻差值（73.8% 的差值与本次播放时长相差 ≤2 秒），并在加载数据时从热度计数中扣除本人本次行为（低曝光视频上，本人点过赞时“点赞数 ≥1”的比例为 100%，没点赞时为 21%；用原始计数训练的标准 LightGBM 互动用户内 AUC 为 `0.7754`，修正后为 `0.7423`）。
-- **跨场景顺序与语义**：4 个场景的 24 小时节律分化（客服 14 点、视频与搜索 20 点、商城 22 点见峰）。刚搜完 ≤30 分钟切回视频的互动率池化看是 `4.01% → 2.16%`；但在建模样本里按“搜索后 ≤10 条视频”在同一用户内比较，互动率差值仅 `+0.22pp`（95% CI `[−0.24, +0.66]`，101 名用户，不显著），属于“谁在搜索”的人群差异，不能解读为因果。同口径下深看率反而显著低 `2.0pp`（`[−3.9, −0.3]`），与模型敏感度（深看预测 `+7.06pp`）方向相反。BGE 纯文本相似度的用户内排序力：前 25 天点赞文本猜互动 `0.574`（`[0.535, 0.613]`）；跨场景文本猜互动 `0.543`，猜深看只有 `0.482`（显著低于 0.5，比近 3 天视频文本低 `0.057`）。
-- **主结果：LightGBM 深度集成 + GRU-Attn 软门控 MMoE，预先固定 50/50 融合（按 val 锁定轮数在 train+val 上重训）**：
-  - 显式互动：Global AUC **`0.9244`** · Within-User AUC **`0.7622`**（95% CI `[0.726, 0.796]`，99 名用户；剔除重复曝光后 `0.7210`）· PR-AUC **`0.5166`**（自然基础率 4.17%）。单独的 LightGBM（重训）用户内 AUC 为 `0.7658`，与融合差异不显著（`−0.0036`，`[−0.012, +0.005]`）。
-  - 深度观看 ≥10s：Global AUC **`0.8184`** · Within-User AUC **`0.7396`**（比单独 LightGBM 显著高 `0.0039`）· 准确率 **`73.95%`**。
-  - 连续相对时长：NMAE **`0.1351`**（常数基线 `0.2175`，最近 10 条启发式 `0.1762`；比单独 LightGBM 显著低 `0.0026`）· Spearman **`0.6937`**。
-  - 同口径阶梯（只用训练集、3 种子，互动用户内 AUC）：最近 10 条启发式 `0.667` → 线性 `0.727` → 标准 LightGBM `0.742` → 调参 LightGBM 集成 `0.756`；单塔 MLP `0.737` → 固定权重 5 专家 `0.739` → 软门控 MMoE `0.744`。软门控相对固定权重在互动上不显著，在深看上显著更差（`−0.003`）。
-  - 消融（互动用户内 AUC）：去掉全部实时序列 `0.7423 → 0.6378`（显著，影响最大）；删光全站热度 `−0.018`（显著，Global AUC 仍有 `0.9088`）；去掉中文语义或全部跨场景特征，互动排序变化都不显著（中文语义对 Global AUC 与深看有显著贡献）。
-  - 业务换算：Top 1% 互动命中率 **`79.6%`（19.1×）**，但这 869 条集中在 28 名用户（前 10 名占 91%，重复曝光占 35%）；Top 20% 捕获 **`86.8%`** 的真实互动；同一用户内前 20% vs 后 20% 互动率为 `18.98% vs 1.57%`（约 12 倍；单独 LightGBM 约 15 倍）。
-- **未见用户泛化（5 折跨用户留出，测试用户为成熟账号）**：纯内容 Global AUC `0.713` → 加静态画像 `0.693`（变化小于折间标准差 `0.047`，用户内 AUC 反而 `0.598 → 0.612`）→ **加入实时会话 `0.896`**（PR-AUC `0.132 → 0.395`）→ 28 天全量 `0.906`。
-- **大模型零样本对照（600 条同源分层切片，20 名用户）**：融合模型互动 Global AUC `0.923`，端侧 Qwen2.5-7B（4-bit，全量上下文）`0.768`、云端 DeepSeek-Flash（全量上下文）`0.814`，差距 `+0.155`（`[0.111, 0.210]`）/ `+0.110`（`[0.062, 0.185]`）；不训练的“最近 10 条互动率”启发式也有 `0.836`。NMAE `0.147` vs `0.245` / `0.225`；DeepSeek 有 22.5% 的输出不是合法 JSON。切片里只有 10 名用户能算用户内 AUC，置信区间很宽。两边延迟口径不同（本地批量推理 vs 单条 API 调用），只说“亚毫秒级 vs 秒级”。
-- **复核局限**：原始数据不在本机，01/02/02b/03 未重跑；LLM 推理未重跑，08b 只用最新预测重算了专用模型一侧，LLM 提示词里的热度计数仍是修正前的原始值（含本人行为，对 LLM 有利）；“减少推荐”计数扣除本人行为后仍与标签有残余关联；评论/分享/收藏/关注/下载 5 类计数没有对应的本人标签、无法扣除，已从特征中删除（共 10 列）；举报计数同样无法核验是否含本人行为，仍保留在特征中；验证集 10/27–11/02 含 11 月的两天（重复曝光口径变化之后）。
+| 你要做什么 | 打开哪份材料 |
+|---|---|
+| 快速理解汇报顺序、图表和数字 | [制作交接指南](PPT制作交接指南.md) · [逐页讲稿](presentation_guide.md) |
+| 替换配图、准备老师追问 | [新版配图](outputs/figures/defense_v4/) · [按页查图与 28 个答辩问题](ppt_outline_and_qa.md) |
+| 查原始数据分布和标签 | [五项探索性分析](outputs/eda/index.html)（下载后在浏览器打开） |
+| 核对性能、样本量和置信区间 | [实验总报告](experiment_report.md) · [传统基线](outputs/results/traditional/report.md) · [V4 补充验证](outputs/results/validation_v4/report.md) |
+| 核对某个实验的详细数字 | [本文与 Recent 的配对检验](outputs/results/traditional/hybrid_vs_recent.json) · [逐折结果](outputs/results/validation_v4/evaluation.json) · [特征依赖](outputs/results/validation_v4/dependencies.json) |
 
-演讲故事主线与 10 页主线配图口播稿见 [presentation_guide.md](presentation_guide.md)；详细数据表格与消融附录见 [experiment_report.md](experiment_report.md)。
+## 1. 为什么需要三个预测目标
 
----
+一条样本对应一名用户浏览一条候选视频。输入来自前序行为、用户画像和候选视频属性。当前播放秒数和本次互动用于生成标签。以一条 60 秒的视频为例，用户播放了 15 秒，未发生任何互动。
 
-## 二、目录结构
+| 目标 | 标签定义 | 示例标签 | 评价指标 |
+|---|---|---:|---|
+| 显式互动 | 点赞、评论、分享、关注、收藏、下载中任一发生记 1，均未发生记 0 | 0 | 用户内 AUC ↑ |
+| 深度观看 | 播放至少 10 秒记 1，否则记 0 | 1 | 用户内 AUC ↑ |
+| 相对观看时长 | 播放秒数除以片长，比例封顶为 2，再除以 2 | 0.125 | NMAE ↓ |
+
+片长缺失或非正的样本不参与时长回归，有效片长的分母最低取 1 秒。完整播放一遍对应 0.5，播放两遍或更多对应 1。NMAE 在这里是归一化目标上的平均绝对误差，单位并非秒。
+
+全量短视频记录中，**95.5% 的深看没有互动，49.1% 的互动发生在播放不足 10 秒的记录中**。同样看 15 秒，对于 15 秒和 5 分钟的视频也意味着不同的观看程度。这些差异解释了为什么要分别评价三个任务。是否值得联合训练，另做实验检验。
+
+## 2. 从真实记录到预测样本
+
+2025 年 9 月 1 日至 11 月 30 日，200 名用户在 91 天内留下 **2,119,502 条事件**，覆盖短视频、直播、商城、搜索、广告和客服。短视频共 1,945,331 条，占 91.8%，有 187 名用户参与。直播记录曾连续断档 9 天，因此主任务选择记录较连续的短视频。数据适合观察同一个人的高频行为变化，独立用户数量限制了对整个平台的外推。
+
+- **整理记录。** 按用户和时间串联场景。视频有标题、画面文字、语音转写、片长与反馈，搜索有查询词与点击，商城有商品信息和加购、支付标记。
+- **构造样本。** 前 14 天预热。训练期每 2 条视频抽 1 条，验证和测试期每 8 条抽 1 条。历史统计仍利用抽样前的记录。最终得到 519,820 条样本。
+- **控制事后信息。** 视频时间戳接近退出时刻，禁用本次退出与上次退出的时间差。校正可识别的本人行为，删除无法校正的部分计数，并另做无热度实验。热度快照、退出小时和场景事件先后仍有残余风险。
+
+## 3. 模型为什么这样设计
+
+近期记录可能反映连看或连划的状态，短期统计反映最近几天的变化，长期统计提供个人基准。我们还希望区分用户在其他场景的活动和视频本身的吸引力。由此形成五类输入。
+
+| 数据线索 | 怎样构建输入 | 神经网络中的对应模块 |
+|---|---|---|
+| 最近 10 条中深看 0–1 次和 8–10 次时，下一条深看率分别为 23.4% 和 65.7% | 最近 12 条有序记录及最多 25 条滚动统计，可以跨日 | E0 近期专家，用 GRU 读顺序，用候选内容引导注意力 |
+| 22.3% 的有效用户日中，长短期深看率相差至少 10 个百分点 | 近 3 个完整自然日的反馈率与文本匹配 | E1 短期专家 |
+| 两段历史的深看率取均值，估计当天深看率时误差更小 | 近 3 天之前的 25 天，统计习惯和分片长偏好 | E2 长期专家 |
+| 搜索、商城文本与深看率的关联方向不同于视频文本 | 单独整理跨场景活动与画像 | E3 场景与画像专家 |
+| 候选视频越像此前观看的视频，深看率总体越高 | BGE 中文文本向量、视频属性与校正后的热度 | E4 内容专家，内容编码也供其他专家使用 |
+
+[查看完整架构图](outputs/figures/defense_v4/p12_architecture.png)
+
+**树分支**用 247 维表格特征，分别为三个任务训练 LightGBM 集成。**神经网络分支**额外读取 12 × 10 的有序行为序列。五个专家输出向量，三个任务根据用户状态分别计算权重，组合专家表示并加入共享旁路，最后各自预测。每个任务取两条分支预测值的算术平均。
+
+假设是三个任务可能共享信息，又可能依赖不同的历史。动态门控是否有效、共享能否节省参数、双分支是否互补，都需要单独验证。
+
+## 4. 哪些设计得到了实验支持
+
+| 问题 | 对照与页码 | 可以说到哪一步 |
+|---|---|---|
+| 近期信息和其余特征有用吗？ | 第 15 页，固定 LightGBM 比较 Basic、Recent、Full | 互动 AUC 依次为 0.6391、0.7224、0.7658，两步均有增益 |
+| 三个时间尺度都必要吗？ | 第 16 页，两个分支同步删除对应历史并重训 | 去掉近期行为后互动 AUC 下降 0.1122。已有近期信息时，三尺度相对仅近期的三个增益均未达显著 |
+| 文本和跨场景信息贡献相同吗？ | 第 17 页，标准树模型分组消融 | 去掉中文语义后深看 AUC 下降约 0.005。跨场景特征对排序的额外增益较小 |
+| 哪个专家影响最大？ | 第 18 页，逐个屏蔽已训练专家 | 近期专家影响最大。门控权重不能直接当作贡献率 |
+| 原始顺序有用吗？ | 第 19–20 页，结构对照和打乱重训 | 单塔和五专家网络保留顺序时，深看 AUC 分别高 0.00352、0.00274。动态门控未显示稳定的额外优势 |
+| 三个任务值得共享主干吗？ | 第 21 页，独立三网络与共享网络 | 五专家网络有效训练参数合计减少 65.2%，三项精度差异均未达显著。不能据此推算延迟或证明等效 |
+| 融合是否值得？ | 第 22 页，两个分支与等权融合，另做无热度重训 | 深看同时优于两个分支。互动没有显著超过完整树模型，时长没有显著超过独立网络 |
+
+第 7 页研究每天的平均深看率，第 16 页预测单条曝光，任务和已有输入都不同。数据中的关联是设计动机，模型对照才回答新增模块能带来多少改善。
+
+## 5. 如何读最终结果
+
+正式实验在 9 月 15 日至 10 月 26 日训练，10 月 27 日至 11 月 2 日验证，选轮后合并重训。11 月 3 至 30 日测试集有 171 人、86,915 条曝光。互动和深看在每位用户内部计算 AUC 后等权平均，分别有 99、123 人满足样本条件。时长误差按 60,284 条有效曝光计算。
+
+| 正式重训方案 | 互动用户内 AUC ↑ | 深看用户内 AUC ↑ | 时长 NMAE ↓ |
+|---|---:|---:|---:|
+| LightGBM-Recent，72 维增强基线 | 0.7224 | 0.7105 | 0.1412 |
+| LightGBM-Full，247 维树分支 | **0.7658** | 0.7357 | 0.1377 |
+| 独立五专家网络 MMoE | 0.7444 | 0.7358 | 0.1353 |
+| **本文主模型，Full 与 MMoE 各占一半** | 0.7622 | **0.7396** | **0.1351** |
+
+**第 24 页比较整套方案。** 相对 Recent，互动和深看 AUC 分别提高 0.0398 和 0.0291，时长误差相对降低 4.31%。这些差异包含输入特征和模型结构的共同作用。单看融合，第 22 页相对 Full 的深看 AUC 增益是 0.0039。
+
+**两个扩展实验分开读。** 第 25 页只在 600 条曝光上比较专用模型和零样本大模型。第 26 页按用户分五折，主模型合并折外预测为 0.7559、0.7295、0.1432。测试账号有历史记录，不能推断零历史新用户效果。该实验中主模型相对 Full 仅时长改善显著。
+
+显著性来自用户级配对 Bootstrap 95% 区间，未做多重比较校正。部分对照在查看早期测试结果后追加，应按探索性结果理解。部署成本与线上收益仍需实测。
+
+## 6. 汇报交接
+
+按 **数据发现（4–9 页）— 模型设计（11–12 页）— 逐项验证（14–22 页）— 系统比较与结论（24–28 页）** 组织材料。讲述时始终区分用户反馈预测与视频召回。需要换图、查数、调整页序时，参见 [PPT 制作交接指南](PPT制作交接指南.md)。
+
+以下面向开发与复现。仅参与 PPT 制作可读到这里。
+
+## 7. 项目目录与代码
 
 ```text
 OmniBehavior/
 ├── README.md                        # 本使用指南
-├── presentation_guide.md            # ★ 汇报组必看：6 步统一演讲主线、通俗指标、10 页 PPT 大纲与 10 个答辩 Q&A
+├── PPT制作交接指南.md               # 按页制作、换图与交付检查
+├── ppt_outline_and_qa.md            # 逐页图索引与答辩问题
+├── presentation_guide.md            # ★ 汇报组必看：28 页逐页讲稿
 ├── experiment_report.md             # 自动汇总的完整实验报告（全部指标表、消融、业务 Lift 与案例）
 ├── topic-discussion.md              # 选题演进、与原论文差异化定位与分工计划
 ├── raw_user_data/zh/                # [不入库，约 3.35 GiB] 200 名快手用户原始中文日志（需单独下载）
@@ -41,65 +111,69 @@ OmniBehavior/
 │   ├── 02b_extract_realtime_session.py # 4 场景实时序列（只用曝光前已完结行为）+ rt_seq_12.npz(12×10) + 跨场景统计
 │   ├── 03_encode_text_embeddings.py # GPU (CUDA) BAAI/bge-small-zh-v1.5 编码 45.4 万文本与因果语义匹配
 │   ├── 04_train_baselines_and_ablation.py # 启发式/线性/LightGBM 基线、3深度集成（train-only 与重训）、12组消融、切片A/B与模型敏感度
-│   ├── 05_train_mmoe.py             # 单塔MLP/固定权重/软门控MMoE（统一3种子 train-only）、重训、50/50 融合、案例与专家屏蔽实验
-│   ├── 06_cold_start_transfer.py    # 5 折未见用户泛化阶梯（含逐折指标）
+│   ├── 05_train_mmoe.py             # 单塔MLP/单塔GRU-Attention/静态加权/动态门控 MMoE（统一3种子 train-only）、重训、50/50 融合、案例与专家屏蔽实验
+│   ├── 06_cold_start_transfer.py    # 旧版 LightGBM 五折信息阶梯（非融合模型）
 │   ├── 07_generate_report_figures.py # 生成 fig00、fig04–fig09 高清图并自动产出 experiment_report.md
 │   ├── 08_llm_benchmark_comparison.py # 冻结 600 条零样本切片 + 端侧 Qwen2.5-7B (4-bit) 对照基准
 │   ├── 08b_cloud_llm_benchmark.py   # 云端 DeepSeek-Flash 对照 + 按最新预测重算的合并汇总、置信区间与 fig10
 │   ├── 09_generate_story_figures.py # ★ 围绕业务主线生成 8 张叙事 PPT 图表 (story_01–story_08)
-│   └── 10_significance_and_robustness.py # 计数泄露审计、重复曝光、曝光量分桶、逐周稳定性、搜索效应用户内复核与配对显著性
+│   ├── 10_significance_and_robustness.py # 计数泄露审计、重复曝光、曝光量分桶、逐周稳定性、搜索效应用户内复核与配对显著性
+│   ├── 11_generate_ppt_figures.py    # 历史技术附图（V4 使用 defense/）
+│   ├── 12_no_popularity_sensitivity.py # 无热度主模型重训及配对检验
+│   ├── 13_explore_behavior.py        # 训练期探索与全量标签分布
+│   ├── 14_traditional_baselines.py   # 传统基线和三组特征对照
+│   ├── 15_baseline_report.py         # 指标复核与传统基线报告
+│   ├── 16_compare_hybrid_recent.py   # 主系统与 Recent 的用户配对区间
+│   ├── 17_validation.py              # 多任务、顺序、时间尺度及五折留出训练
+│   ├── 18_validation_report.py       # 从断点重算补充实验指标和配对区间
+│   ├── 19_unseen_curve.py            # 完整融合的未见用户分档实验
+│   ├── defense/                      # 新版模板、数据图与演讲备注生成代码
+│   └── report_comparisons.py          # 报告和章节图共用的模型对照表
 └── outputs/
+    ├── OmniBehavior_BUPT_v4.pptx     # 28 页课堂汇报，含演讲备注
     ├── data/                        # 已附带全部 Parquet 特征表与压缩有序序列张量 rt_seq_12.npz（免下原始数据直接建模）
     ├── results/                     # 全部 JSON / NPZ / Parquet 实验结果、预测、门控分析与 robustness_audit.json
-    └── figures/                     # 8 张主线定制 PPT 图（story_01–08）+ 11 张附录原图（fig00–10）
+    └── figures/                     # defense_v4/ 下为新版配图，ppt/ 为旧版技术素材
 ```
 
 ---
 
-## 三、队友快速上手指南（按角色）
+## 8. 环境配置与实验复现
 
-### 1. 报告与 PPT 组（无需装环境、无需下数据集）
-克隆仓库后直接查看：
-- **核心演讲稿与大纲**：[presentation_guide.md](presentation_guide.md)（10 页紧扣“数据→业务”主线大纲、4 个大白话指标、现成口播词、10 个答辩 Q&A）
-- **汇总数据报告**：[experiment_report.md](experiment_report.md)（全部精准数字、消融与真实案例）
-- **首选！8 张围绕业务主线重构的 300 DPI PPT 叙事图（`outputs/figures/`，图中数字与结论均由结果文件自动计算）**：
-  - `story_01_data_landscape_and_scope.png`：91 天平稳主航道 + 三大业务目标分布 + 时间边界核验（退出时间戳、热度计数快照）
-  - `story_02_time_order_and_semantics.png`：24 小时作息分化 + “刚搜完”互动率的池化 vs 用户内复核 + 文本语义排序力（95% CI）与跨场景鸿沟
-  - `story_03_architecture_data_to_business.png`：五类曝光前数据线索 → 双引擎 5 专家架构 → 三大业务目标映射全景
-  - `story_04_experimental_rigor_and_ablation.png`：单向时间轴 + 防泄露措施 + 特征减法体检（带 95% CI）+ 分时长完播稳健性
-  - `story_05_performance_and_business_lift.png`：同口径模型阶梯（train-only 与重训分组）+ Top-K 命中与用户集中度
-  - `story_06_cold_start_and_gate_brain.png`：5 折未见用户信息阶梯（误差棒=折间标准差）+ 不同状态下的门控分配
-  - `story_07_llm_vs_specialized_pk.png`：端侧 `Qwen2.5-7B` + 云端 `DeepSeek-Flash` 对照（用户内 AUC 含 CI、时长分布、精度-延迟）
-  - `story_08_real_case_deep_dive.png`：按公开规则选取的案例（近 3 天断档用户的深看样本 + LLM 时长误差极端例及反方向例）+ 三条启示
-- **全部 11 张技术附录原图（`outputs/figures/fig00`–`fig10`）**：
-  - `fig00_system_architecture.png`：GRU+目标注意力三时间尺度 5 专家软门控 MMoE 架构全景图
-  - `fig01_live_logging_audit.png`：直播间 9 天断档、79 人硬截断与 `context.items` 泄露审计
-  - `fig02_scene_and_video_overview.png`：6 场景资产体量平稳性与短视频多模态/标签全景
-  - `fig03_user_profile_behavior.png`：200 人画像结构、年龄/性别差异与个体长尾异质性
-  - `fig04_semantic_gap_and_ablation.png`：BGE 纯文本语义排序力（95% CI）+ 12 组特征消融（标注显著性）
-  - `fig05_model_comparison_and_dur_strat.png`：统一协议的模型阶梯对比 + 视频时长受控完播稳健性
-  - `fig06_mmoe_gate_interpretability.png`：门控权重分布 + 专家屏蔽实验 + 门控随实时状态 / 近 3 天活跃度的变化
-  - `fig07_cold_start_transfer_curve.png`：5 折未见用户泛化阶梯（误差棒=折间标准差）
-  - `fig08_business_topk_lift.png`：Top-K 命中率、提升倍数、用户集中度与同用户首尾差距
-  - `fig09_cross_scene_dynamics.png`：4 大场景 24 小时节律、30 分钟转移矩阵与“刚搜索后”效应的用户内复核
-  - `fig10_llm_vs_specialized_benchmark.png`：端侧 Qwen2.5-7B + 云端 DeepSeek-Flash 与专用模型 600 样本对照（AUC+CI / 同 K 精确率 / 时长分布 / 延迟）
+### 1. 复用已有预测更新报告
+
+使用[第 12 页架构图](outputs/figures/defense_v4/p12_architecture.png)、[第 24 页整体对照](outputs/figures/defense_v4/p24_systems.png)及[按页索引](ppt_outline_and_qa.md)。13 张原生图表的工作簿嵌在 PPT 内。第 25 页使用 600 条分层切片，第 26 页使用完整融合模型做五折未见用户检验。两者都不与第 24 页直接混排。早期 PPT、story 系列和旧版 fig10 留作历史参考。
+
+使用现有预测重算配对统计及更新实验报告可运行以下命令。PPT 和独立图片使用 [defense 构建流程](src/defense/README.md)。
+
+```bash
+python src/16_compare_hybrid_recent.py
+python src/07_generate_report_figures.py
+```
+
+序列跨度和五类互动审计依赖原始日志。未下载原始日志时请保留已有完整审计文件，重新运行统计脚本前先备份结果。大模型对照依赖仓库中的预测文件。
 
 ### 2. 开发队友 — 路线 A：直接用仓库内置特征表跑模型/调参（免下 3.35 GB 原始数据）
 本仓库已在 `outputs/data/` 内附带除 `unique_text_embs_f16.npy`（443.7 MB，超 GitHub 单文件 100 MB 限制）外的全部核心特征与序列文件（`dataset_tabular.parquet`、`text_features.parquet`、`realtime_features.parquet`、`rt_seq_12.npz`、`unique_texts.parquet`、`daily_text_events.parquet`、`user_profiles.parquet`）。
 
-配置好 Python 3.10+ 环境（安装依赖：`pip install numpy pandas scipy scikit-learn lightgbm pyarrow matplotlib torch transformers`）后，直接运行建模与出图脚本即可（无 GPU 时 05 会自动用 CPU，耗时更长）：
+配置好 Python 3.10+ 环境（安装依赖：`pip install numpy pandas scipy scikit-learn lightgbm pyarrow matplotlib torch transformers`）后，直接运行建模与出图脚本即可（无 GPU 时 05 会自动用 CPU，耗时更长，17 号神经网络另需 CUDA）：
 
 ```bash
 python src/04_train_baselines_and_ablation.py   # 启发式/线性/LightGBM 基线 + 深度集成（train-only 与重训）+ 12组消融
 python src/05_train_mmoe.py                     # 统一 3 种子协议的 MMoE 阶梯、重训、50/50 融合、案例与专家屏蔽
 python src/06_cold_start_transfer.py            # 5 折未见用户泛化阶梯
 python src/08b_cloud_llm_benchmark.py --merge-only  # 用最新预测重算 LLM 对照（不重新调用大模型）与 fig10
-python src/10_significance_and_robustness.py    # 计数泄露 / 重复曝光 / 分桶 / 逐周 / 搜索效应 / 配对显著性
+python src/05_train_mmoe.py --only-refit-single-gru-attn
+python src/12_no_popularity_sensitivity.py
+python src/10_significance_and_robustness.py --require-four-stage --require-mlp-gru-refit
+python src/14_traditional_baselines.py
+python src/15_baseline_report.py
+python src/16_compare_hybrid_recent.py
 python src/07_generate_report_figures.py        # 刷新 fig00、fig04–09 与 experiment_report.md
-python src/09_generate_story_figures.py         # 刷新 story_01–08
+python src/11_generate_ppt_figures.py
 ```
 
-### 3. 开发队友 — 路线 B：下载原始数据集并从零全流程复现
+### 3. 开发队友 — 路线 B：从原始日志重建特征与主实验
 如需自行重跑数据审计（`01`）、修改抽样/特征构造（`02`、`02b`）或重新编码 BGE 向量（`03`），请先下载中文版原始用户日志（200 个 JSON，约 3.35 GiB）到 `raw_user_data/zh/`：
 
 ```bash
@@ -122,25 +196,44 @@ python src/01_data_audit_and_profiles.py        # 全量审计、画像表与 fi
 python src/02_build_dataset.py                  # 4倍扩容建模表（519,820行）与文本去重
 python src/03_encode_text_embeddings.py         # GPU BGE 编码 45.4 万文本与因果语义匹配
 python src/02b_extract_realtime_session.py      # 4 场景实时序列 + rt_seq_12.npz
+python src/13_explore_behavior.py
 python src/04_train_baselines_and_ablation.py   # LightGBM 深度集成、12 组消融与模型敏感度
 python src/05_train_mmoe.py                     # GRU-Attn 软门控 MMoE 阶梯与 50/50 融合
 python src/06_cold_start_transfer.py            # 5 折未见用户泛化阶梯
 python src/08b_cloud_llm_benchmark.py --merge-only  # 重算 LLM 对照（需已有 08/08b 的 LLM 预测文件）
-python src/10_significance_and_robustness.py    # 稳健性与显著性审计
+python src/05_train_mmoe.py --only-refit-single-gru-attn
+python src/12_no_popularity_sensitivity.py
+python src/10_significance_and_robustness.py --require-four-stage --require-mlp-gru-refit
+python src/14_traditional_baselines.py
+python src/15_baseline_report.py
+python src/16_compare_hybrid_recent.py
 python src/07_generate_report_figures.py        # 生成 fig00、fig04–09 与总报告
-python src/09_generate_story_figures.py         # 生成 story_01–08
+python src/11_generate_ppt_figures.py
 ```
 
 > 热度计数的“扣除本人本次行为”在 `utils_eval.load_full_dataframe()` 加载数据时完成，`dataset_tabular.parquet` 里保留的是原始计数（10 号脚本用它复现修正前的泄露幅度）。
 
 ---
 
-## 四、硬件与环境参考
+### 4. 硬件与环境参考
 - 实测环境：Windows + RTX 3070 Ti Laptop（8GB 显存，亦可在 RTX 5060 Laptop 等 8GB 显卡上流畅运行）
 - 复核重跑（dev 分支）在无 GPU 的 CPU 环境完成，耗时参考：04 约 36 分钟、05 约 2.5 小时（9,062 秒）、06 约 40 分钟、10 约 13 分钟（761 秒），07 / 08b `--merge-only` / 09 各约 1 分钟
 - 主要依赖：`Python 3.10+`、`PyTorch (CUDA)`、`lightgbm >= 4.0`、`transformers`（自动拉取约 95 MB 的 `BAAI/bge-small-zh-v1.5`）、`scikit-learn >= 1.5`、`pandas`、`pyarrow`、`scipy`、`matplotlib`
 
-## 五、参考链接
+### 5. 参考链接
 - [OmniBehavior 原论文 (arXiv:2604.08362)](https://arxiv.org/html/2604.08362v3)
 - [OmniBehavior 官方仓库](https://github.com/icip-cas/OmniBehavior)
 - [Hugging Face 中文原始数据](https://huggingface.co/datasets/jiawei-ucas/OmniBehavior/tree/main/raw_user_data/zh)
+
+### 6. V4 受控实验
+
+先准备 13 号脚本的本地视频缓存、原始文本嵌入 unique_text_embs_f16.npy、已有特征表和 rt_seq_12.npz。使用 CUDA 环境。结果目录为 outputs/results/validation_v4，默认跳过同名训练断点。若输入、超参、代码发生变化，请使用新的结果目录，不要混用历史断点。
+
+```powershell
+python src/17_validation.py smoke
+python src/17_validation.py tree
+python src/17_validation.py neural
+python src/18_validation_report.py
+```
+
+本轮与原主实验单独列示。E1、E2 采用相同实现的同期训练对照。单任务模型仅更新对应任务头、门控和共享参数，训练时仍实例化其他冻结分支，因此有效参数比不等于模型文件大小或端到端延迟比。原序列打乱保留行为字段配对、有效位置及表格顺序统计。E3 时间尺度指视频历史，其他场景独立历史保留。依赖短期与长期的 28 天混合特征仅在两个时间尺度同时存在时保留。E3、E4 的树分支用时间验证集早停，不与不同选轮方式的原主表跨表检验。五折沿用原有用户分组，每折单独拟合 PCA 与标准化。窗口补充对照采用同种轻量树模型，使用同一组基础输入和四个按日汇总的历史量。

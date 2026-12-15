@@ -31,6 +31,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from utils_eval import in_post_event_window
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = BASE_DIR / "raw_user_data" / "zh"
 OUT_DATA = BASE_DIR / "outputs" / "data"
@@ -690,13 +692,13 @@ def main():
     with open(OUT_RES / "timestamp_leakage_audit.json", "w", encoding="utf-8") as f:
         json.dump(audit_obj, f, ensure_ascii=False, indent=2)
 
-    # Check how many Nov test rows fall in our leak-free "recent cross-scene slice" (steps <= 10 or imm after cross)
+    # Check how many Nov test rows fall in our leak-free "recent cross-scene slice" (strictly <10 videos after event)
     te_mask = tab["split"].values == "test"
     s_search = rt_df["rt_x_steps_since_search"].values
     s_mall = rt_df["rt_x_steps_since_mall"].values
     s_cs = rt_df["rt_x_steps_since_cs"].values
-    recent_x = (np.expm1(s_search) <= 10.5) | (np.expm1(s_mall) <= 10.5) | (np.expm1(s_cs) <= 10.5)
-    print(f"[02b] Nov test rows within <=10 videos after Search/Mall/CS: {(te_mask & recent_x).sum():,}/{te_mask.sum():,} ({(te_mask & recent_x).sum()/te_mask.sum()*100:.2f}%)")
+    recent_x = in_post_event_window(s_search, 10) | in_post_event_window(s_mall, 10) | in_post_event_window(s_cs, 10)
+    print(f"[02b] Nov test rows within strict 10 videos after Search/Mall/CS: {(te_mask & recent_x).sum():,}/{te_mask.sum():,} ({(te_mask & recent_x).sum()/te_mask.sum()*100:.2f}%)")
     print(f"[02b] Saved realtime_features.parquet shape={rt_df.shape} & cross_scene_dynamics.json | Elapsed: {time.time()-t0:.1f}s")
 
 

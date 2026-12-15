@@ -1,8 +1,8 @@
 """
 模块 11：按 PPT 汇报主线生成专用高清图（outputs/figures/ppt/）
 --------------------------------------------------------------
-1. 全部 11 张图都在本脚本内绘制（不再复制 fig00–fig10），原技术附录图与 story_01–08 保持不变；
-2. 所有数字均由 outputs/results/ 与 outputs/data/ 动态读取或计算，不写死实验数字；
+1. 全部 13 张图都在本脚本内绘制（不再复制 fig00–fig10），原技术附录图与 story_01–08 保持不变；
+2. 图表读取 outputs/results/ 与 outputs/data/。更新实验后还需核对图注中的比较结论和数值；
 3. 排版约定：
    - 画布宽 13.33 英寸（16:9 幻灯片全宽），铺满宽度插入时字号约 10–15 pt，投影可读；
    - 三个任务“一任务一指标”：任务 1/2 = Within-User AUC，任务 3 = NMAE；
@@ -60,7 +60,7 @@ LADDER = {
 }
 EXPERTS = ["realtime", "short_3d", "long_25d", "cross_prof", "content"]
 EXPERT_COL = {"realtime": "#EA580C", "short_3d": "#CA8A04", "long_25d": "#2563EB", "cross_prof": "#059669", "content": "#7C3AED"}
-EXPERT_CN = {"realtime": "E0 实时", "short_3d": "E1 短期(3天)", "long_25d": "E2 长期(25天)", "cross_prof": "E3 跨场景+画像", "content": "E4 纯内容"}
+EXPERT_CN = {"realtime": "E0 实时", "short_3d": "E1 短期(3天)", "long_25d": "E2 长期(25天)", "cross_prof": "E3 跨场景+画像", "content": "E4 内容"}
 
 
 def load_json(name: str) -> dict:
@@ -266,13 +266,16 @@ def make_ch1_02_cross_scene_dynamics(dyn: dict, rob: dict):
     _style(ax, grid="x")
     _panel_title(ax, "(C) 刚搜索后：池化差异 vs 同用户内差异", f"{se['n_users']} 名用户配对；* 表示 95% CI 不含 0")
 
-    fig.suptitle("跨场景行为动态：时段节律分化、视频为切换枢纽、刚跨场景后行为改变", fontsize=FS_TITLE, fontweight="bold")
+    fig.suptitle("跨场景行为动态：时段节律分化、视频为切换枢纽、搜索后的用户内差异未达显著", fontsize=FS_TITLE, fontweight="bold")
     _save(fig, "ch1_02_cross_scene_dynamics.png")
 
 
 def make_ch1_03_semantic_gap(rob: dict):
     """图 1-3：纯 BGE 文本相似度的用户内排序力；AUC 柱从 0.50 起画，低于随机的柱向下。"""
-    sci = rob["semantic_gap_ci"]
+    sci = rob["semantic_gap_ci"].copy()
+    common = sci["common_sample_paired"]
+    for key, group in (("sem_sim_sh_comb","short"), ("sem_sim_cross","cross")):
+        sci[key] = {task: common[task][group] for task in ("deep10", "engage")}
     order = ["sem_sim_sh_comb", "sem_sim_lg_eng", "sem_sim_lg_comb", "sem_sim_cross"]
     labels = ["近 3 天\n互动+深看视频文本", "前 25 天\n互动视频文本", "前 25 天\n互动+深看视频文本", "跨场景文本\n（搜索 + 商城）"]
 
@@ -295,7 +298,7 @@ def make_ch1_03_semantic_gap(rob: dict):
     ax.axhline(0.5, color=RED, ls="--", lw=1.4, zorder=2)
     ax.text(3.63, 0.5015, "随机排序 0.50", ha="right", va="bottom", fontsize=FS_NOTE, color=RED)
     cross = sci["sem_sim_cross"]["deep10"]
-    d_cs = sci["paired_differences"]["cross_minus_short_deep10"]
+    d_cs = {"diff": common["deep10"]["diff_cross_minus_short"]}
     ax.annotate(
         f"跨场景语义鸿沟：用搜索 / 商城文本预测深看\nAUC {cross['within_user_auc']:.3f}，低于随机 0.50；\n"
         f"比近 3 天视频文本低 {abs(d_cs['diff']):.3f}（95% CI 不含 0）",
@@ -313,7 +316,7 @@ def make_ch1_03_semantic_gap(rob: dict):
     ax.legend(loc="upper left", ncol=2, frameon=False, fontsize=10.5)
     ax.text(0.995, 0.985, "不显著：95% CI 含 0.50", transform=ax.transAxes, ha="right", va="top", fontsize=FS_NOTE, color=MUTED)
     _style(ax)
-    fig.suptitle("中文文本语义的用户内排序力：仅用 BGE 句向量余弦相似度，不用任何表格特征", fontsize=FS_TITLE, fontweight="bold")
+    fig.suptitle("中文文本语义的用户内排序力：近 3 天与跨场景用相同的 59,824 条曝光，长期组用各自有效样本", fontsize=FS_TITLE, fontweight="bold")
     _save(fig, "ch1_03_semantic_gap.png")
 
 
@@ -388,24 +391,24 @@ def make_ch2_01_architecture_simplified(base_abl: dict, mmoe_res: dict, rates: d
     ax.set_xlim(0, 100)
     ax.set_ylim(0, 52.5)
     ax.axis("off")
-    ax.text(50, 50.6, f"面向多场景短视频行为的树网互补架构（{n_full} 维曝光前特征 + 12×10 实时序列）",
+    ax.text(50, 50.6, f"面向多场景短视频行为的树网互补架构（{n_full} 维表格特征 + 12×10 实时序列）",
             ha="center", va="center", fontsize=FS_TITLE, fontweight="bold", color=INK)
     spec = {
         "tsize": 11, "bsize": 10,
         "inputs": [
-            ("① 实时刷屏心流", f"最近 12 条视频的有序序列\n{bd['rt']} 维 + 12×10 序列张量"),
+            ("① 近期视频行为", f"最近 12 条视频的有序序列\n{bd['rt']} 维 + 12×10 序列张量"),
             ("② 近 3 天短期波动", f"近 3 天活跃 / 互动 / 语义\n{bd['s']} 维"),
             ("③ 长期稳定偏好", f"前 25 天基线 + 分时长习惯\n{bd['l']} 维"),
-            ("④ 跨场景语义鸿沟", f"搜索 / 商城 / 广告 / 客服\n+ 静态画像（{bd['cr'] + bd['p']} 维）"),
-            ("⑤ 多模态视频内容", f"BGE 中文语义 + 视频属性\n{bd['c']} 维"),
+            ("④ 跨场景与画像", f"搜索 / 商城 / 广告 / 客服\n+ 静态画像（{bd['cr'] + bd['p']} 维）"),
+            ("⑤ 多模态视频内容", f"语义、视频属性与热度\n{bd['c']} 维"),
             ("门控输入：当前状态", f"连划 / 刚跨场景 / 近 3 天断档\n{bd['g']} 维"),
         ],
         "experts": [
-            ("E0 实时心流专家", "GRU + Target-Attention\n按候选视频检索近 12 条"),
+            ("E0 近期行为专家", "GRU + Target-Attention\n按候选视频检索近 12 条"),
             ("E1 短期兴趣专家", "Residual MLP\n捕捉近 3 天兴趣波动"),
             ("E2 长期偏好专家", "Residual MLP\n刻画稳定的长期偏好"),
             ("E3 跨场景+画像专家", "High-Dropout MLP\n独立建模，隔离跨场景噪声"),
-            ("E4 纯内容专家", "Content Encoder\n表征标题 / OCR / ASR 内容"),
+            ("E4 内容专家", "Content Encoder\n编码文本、属性与热度"),
             ("任务专属软门控", "3 组独立 Gate 网络\nSoftmax 输出 5 维专家权重"),
         ],
         "mmoe": ("MMoE 多任务融合 + 共享残差直通",
@@ -463,7 +466,7 @@ def make_ch2_01b_architecture_detailed(base_abl: dict, mmoe_res: dict, rates: di
             ("E1：短期兴趣", "Residual MLP（112 维）\n捕捉近 3 天兴趣波动"),
             ("E2：长期偏好", "Residual MLP（112 维）\n捕捉分时长桶稳定偏好"),
             ("E3：跨场景 + 画像", "High-Dropout MLP（112 维）\n隔离稀疏跨场景噪声"),
-            ("E4：纯内容情境", "Content Encoder（112 维）\n表征视频自身吸引力"),
+            ("E4：内容情境", "Content Encoder（112 维）\n编码内容属性与热度"),
             ("任务专属软门控", "3 组独立 Gate MLP\nSoftmax 输出 5 维专家权重"),
         ],
         "mmoe": ("按任务动态加权 + 共享残差直通",
@@ -484,7 +487,7 @@ def make_ch3_01_feature_ablation_ranked(base_abl: dict, rob: dict):
     sig = rob["significance"]["ablations_vs_full"]
     full = abl["full_all"]["test"]
     modules = [
-        ("no_realtime_full", "实时会话序列", EXPERT_COL["realtime"]),
+        ("no_realtime_full", "近期行为序列", EXPERT_COL["realtime"]),
         ("full_no_pop", "视频全站热度", "#64748B"),
         ("no_text_full", "中文语义 (BGE)", EXPERT_COL["content"]),
         ("no_cross_full", "跨场景特征", EXPERT_COL["cross_prof"]),
@@ -605,82 +608,6 @@ def make_ch3_02_expert_masking_and_gates(gate_res: dict):
 
 
 # ----------------------------------------------------------------------------- 第四章：三大实验
-def make_ch4_01_exp1_model_ladder(base_abl: dict, mmoe_res: dict, rob: dict):
-    """图 4-1（实验一）：三任务各一个面板、各一个指标的模型阶梯对比。"""
-    bsl, mm = base_abl["baselines"], mmoe_res["models"]
-    sig = rob["significance"]["main"]
-    const_nmae = rob["constant_baselines"]["rel_nmae_const_train_median"]
-    models = [
-        ("长期\n启发式", bsl["heuristic_user_hist"]["test"]),
-        ("近 10 条\n启发式", bsl["heuristic_realtime_r10"]["test"]),
-        ("线性\n模型", bsl["linear_full"]["test"]),
-        ("单塔\nMLP", mm["single_mlp"]["test"]),
-        ("MMoE\n(重训)", mm["soft_gated_mmoe"]["test"]),
-        ("GBDT\n(重训)", bsl["gbdt_full"]["test"]),
-        ("50/50\n融合", mm["hybrid_gbdt_mmoe"]["test"]),
-    ]
-    x = np.arange(len(models))
-    hg, hm = sig["hybrid_vs_gbdt_full"], sig["hybrid_vs_mmoe_refit"]
-    fig, axes = plt.subplots(1, 3, figsize=(W, 5.0), gridspec_kw={"width_ratios": [1.0, 1.0, 1.12]}, layout="constrained")
-
-    def auc_panel(ax, mkey, key, title, callout):
-        v = np.array([m[mkey] for _, m in models])
-        bars = ax.bar(x, v - 0.5, bottom=0.5, width=0.62, color=LADDER[key], zorder=3)
-        bars[-1].set_edgecolor(TASK_DARK[key])
-        bars[-1].set_linewidth(2.0)
-        for xi, vi in zip(x, v):
-            if vi >= 0.5:
-                ax.text(xi, vi + 0.006, f"{vi:.3f}", ha="center", va="bottom", fontsize=FS_VALUE, fontweight="bold", color=TASK_DARK[key])
-            else:
-                ax.text(xi, vi - 0.006, f"{vi:.3f}", ha="center", va="top", fontsize=FS_VALUE, fontweight="bold", color=MUTED)
-        ax.axhline(0.5, color=RED, ls="--", lw=1.2, zorder=2)
-        ax.text(len(models) - 0.55, 0.496, "随机 0.50", ha="right", va="top", fontsize=FS_NOTE, color=RED)
-        ax.text(0.02, 0.98, callout, transform=ax.transAxes, ha="left", va="top", fontsize=FS_NOTE, fontweight="bold", color=TASK_DARK[key],
-                linespacing=1.4, bbox=dict(boxstyle="round,pad=0.35", fc="white", ec=TASK[key], lw=1.1), zorder=6)
-        ax.set_ylim(0.44, 0.88)
-        ax.set_xticks(x)
-        ax.set_xticklabels([n for n, _ in models], fontsize=10)
-        ax.set_ylabel("Within-User AUC（越高越好）")
-        _style(ax)
-        _panel_title(ax, title, "柱子从随机线 0.50 起画，柱高 = 超出随机的部分", color=TASK_DARK[key])
-        return v
-
-    e = [m["eng_within_user_auc"] for _, m in models]
-    p_gb = hg["eng_within_user_auc"].get("wilcoxon_p", float("nan"))
-    auc_panel(axes[0], "eng_within_user_auc", "eng", "(A) 任务 1：显式互动",
-              f"融合 {e[-1]:.3f}，与 GBDT {e[-2]:.3f} 持平（p={p_gb:.2f}）\n高于线性模型 {e[-1] - e[2]:+.3f}、近 10 条启发式 {e[-1] - e[1]:+.3f}*")
-    d = [m["deep_within_user_auc"] for _, m in models]
-    auc_panel(axes[1], "deep_within_user_auc", "deep", "(B) 任务 2：深度观看 ≥10s",
-              f"融合 {d[-1]:.3f} 最高：显著优于 GBDT（{hg['deep_within_user_auc']['diff']:+.4f}*）\n"
-              f"与 MMoE（{hm['deep_within_user_auc']['diff']:+.4f}*）；分类准确率 {models[-1][1]['deep_acc_05']:.2%}")
-
-    ax = axes[2]
-    key = "rel"
-    nm = np.array([m["rel_nmae"] for _, m in models])
-    bars = ax.bar(x, nm, width=0.62, color=LADDER[key], zorder=3)
-    bars[-1].set_edgecolor(TASK_DARK[key])
-    bars[-1].set_linewidth(2.0)
-    for xi, vi in zip(x, nm):
-        ax.text(xi, vi + 0.003, f"{vi:.4f}", ha="center", va="bottom", fontsize=9.4, fontweight="bold", color=TASK_DARK[key])
-    ax.axhline(const_nmae, color=MUTED, ls="--", lw=1.2, zorder=2)
-    ax.text(len(models) - 0.55, const_nmae + 0.003, f"常数基线 {const_nmae:.4f}", ha="right", va="bottom", fontsize=FS_NOTE, color=MUTED)
-    ax.text(0.98, 0.98, f"融合 {nm[-1]:.4f} 最低：显著低于 GBDT（{hg['rel_nmae']['diff']:+.4f}*）\n与 MMoE {nm[4]:.4f} 无显著差异",
-            transform=ax.transAxes, ha="right", va="top", fontsize=FS_NOTE, fontweight="bold", color=TASK_DARK[key], linespacing=1.4,
-            bbox=dict(boxstyle="round,pad=0.35", fc="white", ec=TASK[key], lw=1.1), zorder=6)
-    ax.set_ylim(0, 0.315)
-    ax.set_xticks(x)
-    ax.set_xticklabels([n for n, _ in models], fontsize=10)
-    ax.set_ylabel("NMAE（越低越好）")
-    _style(ax)
-    _panel_title(ax, "(C) 任务 3：相对观看时长", "柱子从 0 起画；虚线 = 训练集中位数常数预测", color=TASK_DARK[key])
-
-    n_te = mm["hybrid_gbdt_mmoe"]["test"]["n_samples"]
-    fig.suptitle("实验一：11 月跨时间测试集上的模型对比（一任务一指标）", fontsize=FS_TITLE, fontweight="bold")
-    _fig_note(fig, f"注：测试集 {n_te:,} 条；“重训”= 按验证集锁定轮数后在 train+val 上重训；* = 与融合模型的用户级配对检验 95% CI 显著；"
-                   "融合权重预先固定为 50/50，未用测试集调参。")
-    _save(fig, "ch4_01_exp1_model_ladder.png")
-
-
 def make_ch4_01b_per_user_distribution(rob: dict):
     """图 4-2（实验一补充）：逐用户指标分布（箱线 + 每位用户散点 + 均值），检验高分是否来自少数用户。"""
     tab = pd.read_parquet(OUT_DATA / "dataset_tabular.parquet", columns=["uid", "split", "y_engage", "y_deep10", "y_rel_ratio", "duration"])
@@ -763,8 +690,8 @@ def make_ch4_01b_per_user_distribution(rob: dict):
 def make_ch4_02_exp2_unseen_users(cs_res: dict, base_abl: dict):
     """图 4-3（实验二）：5 折未见用户泛化，三任务各一面板、各一指标，随可用信息逐级增加。"""
     tiers = cs_res["tiers"]
-    order = ["tier0_content_only", "tier1_plus_profile", "tier1b_rt_session", "tier2_1d_hist", "tier3_3d_hist", "tier4_7d_hist", "tier5_28d_full"]
-    xl = ["0 天\n纯内容", "0 天\n+画像", "+实时\n会话", "+1 天\n历史", "+3 天\n历史", "+7 天\n历史", "28 天\n全特征"]
+    order = ["tier0a_intrinsic_text", "tier0_content_only", "tier1_plus_profile", "tier1b_rt_session", "tier2_1d_hist", "tier3_3d_hist", "tier4_7d_hist", "tier5_28d_full"]
+    xl = ["视频\n文本", "+全站\n热度", "+静态\n画像", "+近期\n行为", "+1 天\n历史", "+3 天\n历史", "+7 天\n历史", "28 天\n全特征"]
     seen = base_abl["baselines"]["gbdt_full"]["test"]
     panels = [
         ("eng_within_user_auc", "eng", "(A) 任务 1：显式互动", "Within-User AUC（越高越好）", "{:.3f}"),
@@ -781,26 +708,26 @@ def make_ch4_02_exp2_unseen_users(cs_res: dict, base_abl: dict):
         hi = max((v + sd).max(), seen[m])
         pad = (hi - lo) * 0.16
         gap = (hi - lo) * 0.03
-        ax.axvspan(-0.5, 1.5, color="#F1F5F9", zorder=0)
+        ax.axvspan(-0.5, 2.5, color="#F1F5F9", zorder=0)
         ax.errorbar(x, v, yerr=sd, fmt="-o", color=TASK[key], lw=2.4, ms=7, capsize=3.5, elinewidth=1.2, zorder=3)
-        for i in (0, 1, 2, 6):
+        for i in (0, 2, 3, 7):
             txt = fmt.format(v[i])
             kw = dict(fontsize=FS_VALUE, fontweight="bold", color=TASK_DARK[key])
-            if lower_better and i == 2:  # 时长曲线在此处陡降，标签放到点的右上方，避免压在下降线段上
+            if lower_better and i == 3:  # 时长曲线在此处陡降，标签放到点的右上方，避免压在下降线段上
                 ax.text(x[i] + 0.12, v[i] + sd[i] + 0.002, txt, ha="left", va="bottom", **kw)
             elif not lower_better and i >= 2:  # 上方是“已见用户”参照线，标签放到误差棒下方，避免和参照线及其文字挤在一起
-                dx, ha = (0.12, "left") if i == 2 else (0.0, "center")
+                dx, ha = (0.12, "left") if i == 3 else (0.0, "center")
                 ax.text(x[i] + dx, v[i] - sd[i] - gap, txt, ha=ha, va="top", **kw)
             else:
-                ax.text(x[i], v[i] + sd[i] + (0.004 if lower_better else 0.008), txt, ha="center", va="bottom", **kw)
+                ax.text(x[i] + (0.32 if i == 0 else 0), v[i] + sd[i] + (0.004 if lower_better else 0.008), txt, ha="center", va="bottom", **kw)
         ax.axhline(seen[m], color=MUTED, ls=":", lw=1.6, zorder=2)
         ax.text(-0.42, seen[m], f"已见用户 {fmt.format(seen[m])}", ha="left", va="top" if lower_better else "bottom",
                 fontsize=FS_NOTE, color=MUTED)
-        jump = v[2] - v[1]
-        ax.text(2.25, v[1], f"接入实时会话\n{fmt.format(jump) if jump < 0 else '+' + fmt.format(jump)}", ha="left", va="center",
+        jump = v[3] - v[2]
+        ax.text(3.6, v[2], f"接入近期行为\n{fmt.format(jump) if jump < 0 else '+' + fmt.format(jump)}", ha="left", va="center",
                 fontsize=FS_NOTE, fontweight="bold", color=TASK_DARK[key], linespacing=1.3)
         ax.set_ylim(lo - pad * 1.6, hi + pad * 1.5)
-        ax.text(0.5, lo - pad * 1.45, "无任何历史", ha="center", va="bottom", fontsize=FS_NOTE, color=MUTED)
+        ax.text(0.5, lo - pad * 1.45, "无行为历史", ha="center", va="bottom", fontsize=FS_NOTE, color=MUTED)
         ax.set_xticks(x)
         ax.set_xticklabels(xl, fontsize=9.6)
         ax.set_xlim(-0.5, len(order) - 0.5)
@@ -808,7 +735,7 @@ def make_ch4_02_exp2_unseen_users(cs_res: dict, base_abl: dict):
         _style(ax)
         _panel_title(ax, title, "误差棒 = 5 折间标准差", color=TASK_DARK[key])
     fig.suptitle("实验二：5 折未见用户泛化（测试用户从未参与训练，跨用户 × 跨时间双重留出）", fontsize=FS_TITLE, fontweight="bold")
-    _fig_note(fig, "注：测试用户均为有历史行为的成熟账号（除“0 天”两档外都使用了该用户自己的实时 / 历史特征），不等同于新用户冷启动；"
+    _fig_note(fig, "注：测试用户均为有历史行为的成熟账号（除前三档外都使用了该用户自己的实时 / 历史特征），不等同于新用户冷启动；"
                    "虚线为主实验中已见用户的 GBDT 结果（训练协议不同，仅作参照）。")
     _save(fig, "ch4_02_exp2_unseen_users.png")
 
@@ -850,7 +777,7 @@ def make_ch4_03_exp3_llm_comparison(lb: dict):
     um = lb["unified_models"]
     order = ["hybrid_50_50", "lgbm_tuned", "mmoe_gru", "heuristic_rt", "cloud_deepseek_full", "cloud_deepseek_short", "local_full", "local_short"]
     names = {
-        "hybrid_50_50": "50/50 融合（本文）", "lgbm_tuned": "LightGBM（本文）", "mmoe_gru": "GRU-Attn MMoE（本文）",
+        "hybrid_50_50": "D 融合（主模型）", "lgbm_tuned": "LightGBM（本文）", "mmoe_gru": "GRU-Attn MMoE（本文）",
         "heuristic_rt": "近 10 条启发式（不训练）",
         "cloud_deepseek_full": "云端 DeepSeek-Flash · 全量上下文", "cloud_deepseek_short": "云端 DeepSeek-Flash · 3 天上下文",
         "local_full": "端侧 Qwen2.5-7B · 全量上下文", "local_short": "端侧 Qwen2.5-7B · 3 天上下文",
@@ -908,28 +835,44 @@ def make_ch4_03_exp3_llm_comparison(lb: dict):
     _panel_title(ax, "(C) 任务 3：相对观看时长", "柱子从 0 起画", color=TASK_DARK["rel"])
 
     ax = axes[3]
-    for yi, k in zip(y, order):
-        ms = um[k].get("ms")
-        if ms is None:
-            ax.text(0.5, yi, "—（无需推理）", transform=ax.get_yaxis_transform(), ha="center", va="center", fontsize=FS_NOTE, color=MUTED)
-            continue
-        ax.scatter([ms], [yi], s=70, color=col[k], zorder=4)
-        txt = f"{ms:.3f} ms" if ms < 1 else (f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.1f} s")
-        ax.text(ms * 2.2, yi, txt, va="center", ha="left", fontsize=FS_VALUE, fontweight="bold", color=col[k])
-    ax.set_xscale("log")
-    ax.set_xlim(4e-3, 4e5)
-    ax.set_xticks([1e-2, 1, 1e2, 1e4])
-    ax.set_xticklabels(["0.01", "1", "100", "1万"])
-    ax.set_xlabel("单条推理耗时（ms，对数轴）", fontsize=10.5)
+    ap = [um[k]["metrics"]["eng_pr_auc"] for k in order]
+    ax.barh(y, ap, height=0.53, color=[col[k] for k in order])
+    for yi, value in zip(y, ap):
+        ax.text(value + .02, yi, f"{value:.3f}", va="center", fontsize=10)
+    ax.set_xlim(0, 0.92)
+    ax.set_xlabel("PR-AUC")
     _style(ax, grid="x")
-    _panel_title(ax, "(D) 推理耗时", "口径不同，仅比较量级")
-
+    _panel_title(ax, "(D) 互动补充指标", "PR-AUC 越高越好")
     n_slice, n_users = lb["benchmark_slice"]["n_samples"], lb["benchmark_slice"]["n_users"]
     fig.suptitle(f"实验三：同一批 {n_slice} 条测试样本上，专用模型 vs 端侧 / 云端大模型", fontsize=FS_TITLE, fontweight="bold")
-    _fig_note(fig, f"注：{n_slice} 条分层切片来自 {n_users} 名用户；大模型读取由同源曝光前特征转写的三尺度文字上下文（实时 / 近 3 天 / 前 25 天），非法 JSON 输出按兜底值计分；\n"
+    _fig_note(fig, f"注：{n_slice} 条分层切片来自 {n_users} 名用户；大模型读取由同源特征转写的三尺度文字上下文（实时 / 近 3 天 / 前 25 天），非法 JSON 输出按兜底值计分；\n"
                    f"任务 1 仅 {n_eng_users} 名用户可算用户内 AUC、置信区间较宽，但融合模型对 4 个大模型配置的配对检验均显著。"
-                   "耗时：云端 = 单次 API 往返，端侧 = 单条生成，专用模型 = 批量均摊。")
+                   "主模型为 D 融合。提示词漏列下载，沿用旧热度。")
     _save(fig, "ch4_03_exp3_llm_comparison.png")
+
+
+def make_comparison_tables(rob):
+    from report_comparisons import tables
+    data = tables(rob)
+    for key, title, file, note in [
+        ("arch", "四阶架构对照（仅训练集拟合，三个种子集成）", "ch3_03_architecture.png", "B 相对 A 的深看 AUC 提高 0.0078，95% CI [0.0045, 0.0116]。C、D 均含 GRU 与注意力。"),
+        ("refit", "五模型重训对照（训练集与验证集合并，融合权重各半）", "ch4_01_exp1_model_ladder.png", "主模型为 D 融合。两种融合的三项差异均未达到统计显著，B 的单网络参数量减少 29.7%。"),
+        ("nopop", "移除全站热度特征后，深看融合增益仍然显著", "ch3_04_no_popularity.png", "移除 15 个字段后保留 232 维。无热度主模型比同条件 LightGBM 和 MMoE 的深看 AUC 分别高 0.0058 和 0.0048。"),
+    ]:
+        rows = data[key]
+        fig, ax = plt.subplots(figsize=(W, 4.9))
+        fig.subplots_adjust(left=.02, right=.98, top=.85, bottom=.15)
+        ax.axis("off")
+        table = ax.table(cellText=rows, colWidths=[.40,.2,.2,.2], cellLoc="right", bbox=[0,0,1,1])
+        table.auto_set_font_size(False)
+        for (r,c), cell in table.get_celld().items():
+            cell.set_edgecolor("white")
+            cell.set_facecolor(INK if r == 0 else ("#EDF4FC" if r%2 else "#F7F9FC"))
+            cell.set_text_props(ha="left" if c==0 else "right", fontsize=14, weight="bold" if not r or not c else "normal",
+                                color="white" if not r else [INK,"#184CA8","#047857","#A44B04"][c])
+        fig.suptitle(title, fontsize=16, weight="bold", color=INK)
+        fig.text(.025,.038,note,fontsize=11,color=MUTED)
+        _save(fig,file)
 
 
 def main():
@@ -958,7 +901,7 @@ def main():
     make_ch2_01b_architecture_detailed(base_abl, mmoe_res, rates)
     make_ch3_01_feature_ablation_ranked(base_abl, rob)
     make_ch3_02_expert_masking_and_gates(gate_res)
-    make_ch4_01_exp1_model_ladder(base_abl, mmoe_res, rob)
+    make_comparison_tables(rob)
     stats = make_ch4_01b_per_user_distribution(rob)
     make_ch4_02_exp2_unseen_users(cs_res, base_abl)
     make_ch4_03_exp3_llm_comparison(lb)

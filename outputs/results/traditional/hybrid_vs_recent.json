@@ -1,0 +1,29 @@
+{
+  "eng_within_user_auc": {
+    "diff": 0.03975548561957469,
+    "ci_low": 0.017255675425957444,
+    "ci_high": 0.06408539332057003,
+    "n_users": 99,
+    "share_users_a_better": 0.7171717171717171,
+    "wilcoxon_p": 5.6426962816382026e-05,
+    "significant_95": true
+  },
+  "deep_within_user_auc": {
+    "diff": 0.029143617741943857,
+    "ci_low": 0.024467567059924297,
+    "ci_high": 0.0338094886081957,
+    "n_users": 123,
+    "share_users_a_better": 0.8861788617886179,
+    "wilcoxon_p": 2.5763772387321646e-18,
+    "significant_95": true
+  },
+  "rel_nmae": {
+    "diff": -0.006081693044866609,
+    "ci_low": -0.008688651998156171,
+    "ci_high": -0.003895437518463844,
+    "n_boot": 1000,
+    "significant_95": true
+  },
+  "relative_error_reduction": 0.04307598167312465,
+  "definition": "Hybrid minus LightGBM-Recent, 2025-11-03 to 2025-11-30, exploratory user bootstrap, unadjusted"
+}

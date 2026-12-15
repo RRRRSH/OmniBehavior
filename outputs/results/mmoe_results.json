@@ -292,6 +292,285 @@
         "rel_nmae_norepeat": 0.13580456009784092
       }
     },
+    "single_mlp_gru_attn": {
+      "label": "单塔 MLP + GRU-Attn（全特征拼接 + 近期 12 条有序序列，无专家分组）（3 种子集成，train-only）",
+      "protocol": "3 seeds × train-only × val early stop",
+      "n_params": 340468,
+      "train_seconds": 215.0791721343994,
+      "best_epochs": [
+        12,
+        13,
+        8
+      ],
+      "seed_stats": {
+        "eng_global_auc": {
+          "mean": 0.913320732574042,
+          "std": 0.0008247688990898384
+        },
+        "eng_pr_auc": {
+          "mean": 0.4935194151231637,
+          "std": 0.004915913016865644
+        },
+        "eng_within_user_auc": {
+          "mean": 0.7292187723876479,
+          "std": 0.0032599889390128906
+        },
+        "eng_within_user_auc_norepeat": {
+          "mean": 0.6886395965666282,
+          "std": 0.003568627655946842
+        },
+        "deep_global_auc": {
+          "mean": 0.8117898632849481,
+          "std": 0.0003392537575594224
+        },
+        "deep_within_user_auc": {
+          "mean": 0.7290013722141305,
+          "std": 0.0004743347459791049
+        },
+        "deep_acc_05": {
+          "mean": 0.7354733551937717,
+          "std": 0.00014226341437793418
+        },
+        "rel_nmae": {
+          "mean": 0.13725404476548178,
+          "std": 0.00076151375903602
+        },
+        "rel_spearman": {
+          "mean": 0.6847367621580656,
+          "std": 0.0010700477880936131
+        }
+      },
+      "seeds": [
+        {
+          "seed": 42,
+          "best_epoch": 12,
+          "val": {
+            "n_samples": 18021,
+            "eng_global_auc": 0.919520321481896,
+            "eng_pr_auc": 0.5272347379068042,
+            "eng_within_user_auc": 0.6987318864923575,
+            "eng_within_users": 70,
+            "eng_gauc_weighted": 0.7117548570810683,
+            "eng_brier": 0.03432789347579192,
+            "deep_global_auc": 0.7964301499585635,
+            "deep_pr_auc": 0.7487734624871373,
+            "deep_within_user_auc": 0.7391156829853596,
+            "deep_within_users": 93,
+            "deep_gauc_weighted": 0.7538964351808675,
+            "deep_brier": 0.1827575523062358,
+            "deep_acc_05": 0.7232672992619722,
+            "rel_nmae": 0.14381883041449794,
+            "rel_spearman": 0.6530862314807954,
+            "rel_within_user_spearman": 0.5831053978855245,
+            "rel_within_users": 88,
+            "n_samples_norepeat": 17483,
+            "eng_global_auc_norepeat": 0.9175738119558344,
+            "eng_pr_auc_norepeat": 0.5128655221428282,
+            "eng_within_user_auc_norepeat": 0.6950141827560782,
+            "deep_global_auc_norepeat": 0.791880711134976,
+            "deep_within_user_auc_norepeat": 0.7409609108759752,
+            "rel_nmae_norepeat": 0.14387841584389904
+          },
+          "test": {
+            "n_samples": 86915,
+            "eng_global_auc": 0.914459726506059,
+            "eng_pr_auc": 0.49874386386960445,
+            "eng_within_user_auc": 0.7257813580743873,
+            "eng_within_users": 99,
+            "eng_gauc_weighted": 0.7560530842208426,
+            "eng_brier": 0.0281723591248278,
+            "deep_global_auc": 0.811403954318306,
+            "deep_pr_auc": 0.7758354679325379,
+            "deep_within_user_auc": 0.7290641035422898,
+            "deep_within_users": 123,
+            "deep_gauc_weighted": 0.7677917788343035,
+            "deep_brier": 0.1756422349943116,
+            "deep_acc_05": 0.7353506299257896,
+            "rel_nmae": 0.1370424701554233,
+            "rel_spearman": 0.685001931274289,
+            "rel_within_user_spearman": 0.5832947213826544,
+            "rel_within_users": 118,
+            "n_samples_norepeat": 81274,
+            "eng_global_auc_norepeat": 0.9066247470628308,
+            "eng_pr_auc_norepeat": 0.455850160582152,
+            "eng_within_user_auc_norepeat": 0.6842480497020387,
+            "deep_global_auc_norepeat": 0.8051456413529071,
+            "deep_within_user_auc_norepeat": 0.7351836962547003,
+            "rel_nmae_norepeat": 0.13679434818855732
+          }
+        },
+        {
+          "seed": 1024,
+          "best_epoch": 13,
+          "val": {
+            "n_samples": 18021,
+            "eng_global_auc": 0.9187510407175301,
+            "eng_pr_auc": 0.5230784547452567,
+            "eng_within_user_auc": 0.6838689396963239,
+            "eng_within_users": 70,
+            "eng_gauc_weighted": 0.6972074099040079,
+            "eng_brier": 0.034879227519897374,
+            "deep_global_auc": 0.7960490099634885,
+            "deep_pr_auc": 0.7483023827815648,
+            "deep_within_user_auc": 0.7359083708428443,
+            "deep_within_users": 93,
+            "deep_gauc_weighted": 0.7509575074556172,
+            "deep_brier": 0.18260602714995358,
+            "deep_acc_05": 0.7195494145718884,
+            "rel_nmae": 0.14439560129430357,
+            "rel_spearman": 0.6513963949255283,
+            "rel_within_user_spearman": 0.5853291179876341,
+            "rel_within_users": 88,
+            "n_samples_norepeat": 17483,
+            "eng_global_auc_norepeat": 0.9165320469352194,
+            "eng_pr_auc_norepeat": 0.5056210842079727,
+            "eng_within_user_auc_norepeat": 0.680732036018599,
+            "deep_global_auc_norepeat": 0.791518020452242,
+            "deep_within_user_auc_norepeat": 0.7380339232263551,
+            "rel_nmae_norepeat": 0.1443666675391422
+          },
+          "test": {
+            "n_samples": 86915,
+            "eng_global_auc": 0.9125335541378068,
+            "eng_pr_auc": 0.48693501846567067,
+            "eng_within_user_auc": 0.7282767599136195,
+            "eng_within_users": 99,
+            "eng_gauc_weighted": 0.7635927404112978,
+            "eng_brier": 0.02875536394144067,
+            "deep_global_auc": 0.8122296889292544,
+            "deep_pr_auc": 0.7782102567985538,
+            "deep_within_user_auc": 0.7295483998091878,
+            "deep_within_users": 123,
+            "deep_gauc_weighted": 0.7669510598582694,
+            "deep_brier": 0.17482766684789003,
+            "deep_acc_05": 0.7356727837542426,
+            "rel_nmae": 0.1382743165953039,
+            "rel_spearman": 0.6858944362593153,
+            "rel_within_user_spearman": 0.5811824567848237,
+            "rel_within_users": 118,
+            "n_samples_norepeat": 81274,
+            "eng_global_auc_norepeat": 0.9032910672365743,
+            "eng_pr_auc_norepeat": 0.4402479983351038,
+            "eng_within_user_auc_norepeat": 0.6929890626701898,
+            "deep_global_auc_norepeat": 0.8060148803081646,
+            "deep_within_user_auc_norepeat": 0.735568950583805,
+            "rel_nmae_norepeat": 0.13705995055193287
+          }
+        },
+        {
+          "seed": 2026,
+          "best_epoch": 8,
+          "val": {
+            "n_samples": 18021,
+            "eng_global_auc": 0.9194859352930018,
+            "eng_pr_auc": 0.5225274046576381,
+            "eng_within_user_auc": 0.6909745427954597,
+            "eng_within_users": 70,
+            "eng_gauc_weighted": 0.7110219325234034,
+            "eng_brier": 0.034462819035932325,
+            "deep_global_auc": 0.7965406658075225,
+            "deep_pr_auc": 0.7482721002984198,
+            "deep_within_user_auc": 0.7387472165821938,
+            "deep_within_users": 93,
+            "deep_gauc_weighted": 0.7525741393755976,
+            "deep_brier": 0.18275404110801483,
+            "deep_acc_05": 0.7218245380389545,
+            "rel_nmae": 0.14217863733951996,
+            "rel_spearman": 0.6515497427245138,
+            "rel_within_user_spearman": 0.5842481331559454,
+            "rel_within_users": 88,
+            "n_samples_norepeat": 17483,
+            "eng_global_auc_norepeat": 0.9169748900581682,
+            "eng_pr_auc_norepeat": 0.5066623829131742,
+            "eng_within_user_auc_norepeat": 0.6834860780559849,
+            "deep_global_auc_norepeat": 0.7920487582396142,
+            "deep_within_user_auc_norepeat": 0.7410714726263739,
+            "rel_nmae_norepeat": 0.14242666843824234
+          },
+          "test": {
+            "n_samples": 86915,
+            "eng_global_auc": 0.91296891707826,
+            "eng_pr_auc": 0.494879363034216,
+            "eng_within_user_auc": 0.733598199174937,
+            "eng_within_users": 99,
+            "eng_gauc_weighted": 0.7615160429801265,
+            "eng_brier": 0.02843630204839962,
+            "deep_global_auc": 0.8117359466072838,
+            "deep_pr_auc": 0.7735530193629578,
+            "deep_within_user_auc": 0.7283916132909138,
+            "deep_within_users": 123,
+            "deep_gauc_weighted": 0.7677453484642174,
+            "deep_brier": 0.1753962223230711,
+            "deep_acc_05": 0.7353966519012829,
+            "rel_nmae": 0.13644534754571808,
+            "rel_spearman": 0.6833139189405926,
+            "rel_within_user_spearman": 0.5776817929267767,
+            "rel_within_users": 118,
+            "n_samples_norepeat": 81274,
+            "eng_global_auc_norepeat": 0.9028879150374127,
+            "eng_pr_auc_norepeat": 0.4464575591995481,
+            "eng_within_user_auc_norepeat": 0.6886816773276562,
+            "deep_global_auc_norepeat": 0.8059492194355837,
+            "deep_within_user_auc_norepeat": 0.7343914715866651,
+            "rel_nmae_norepeat": 0.13549478246564436
+          }
+        }
+      ],
+      "val": {
+        "n_samples": 18021,
+        "eng_global_auc": 0.9213170313408069,
+        "eng_pr_auc": 0.5308785458122753,
+        "eng_within_user_auc": 0.6970738872669618,
+        "eng_within_users": 70,
+        "eng_gauc_weighted": 0.7146599484813716,
+        "eng_brier": 0.03414929537364097,
+        "deep_global_auc": 0.7993944346460905,
+        "deep_pr_auc": 0.7521480699525617,
+        "deep_within_user_auc": 0.7414725025765949,
+        "deep_within_users": 93,
+        "deep_gauc_weighted": 0.7558478197153619,
+        "deep_brier": 0.1810803214812085,
+        "deep_acc_05": 0.723378280894512,
+        "rel_nmae": 0.14167737114145712,
+        "rel_spearman": 0.6573973948110664,
+        "rel_within_user_spearman": 0.5905644300263088,
+        "rel_within_users": 88,
+        "n_samples_norepeat": 17483,
+        "eng_global_auc_norepeat": 0.9191124968884388,
+        "eng_pr_auc_norepeat": 0.5149236823830616,
+        "eng_within_user_auc_norepeat": 0.6912968715966793,
+        "deep_global_auc_norepeat": 0.7948834230299123,
+        "deep_within_user_auc_norepeat": 0.74397480951755,
+        "rel_nmae_norepeat": 0.1419014630866355
+      },
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9167830090957642,
+        "eng_pr_auc": 0.503060044831821,
+        "eng_within_user_auc": 0.7352403904848939,
+        "eng_within_users": 99,
+        "eng_gauc_weighted": 0.7670693908768598,
+        "eng_brier": 0.028153038443370075,
+        "deep_global_auc": 0.8150371991147791,
+        "deep_pr_auc": 0.7804808805304748,
+        "deep_within_user_auc": 0.7334020704319567,
+        "deep_within_users": 123,
+        "deep_gauc_weighted": 0.7708533682796961,
+        "deep_brier": 0.1736157749114661,
+        "deep_acc_05": 0.7383535638267272,
+        "rel_nmae": 0.13528035686917275,
+        "rel_spearman": 0.6894605510111981,
+        "rel_within_user_spearman": 0.5863639434952492,
+        "rel_within_users": 118,
+        "n_samples_norepeat": 81274,
+        "eng_global_auc_norepeat": 0.9080290093361412,
+        "eng_pr_auc_norepeat": 0.4577714213154917,
+        "eng_within_user_auc_norepeat": 0.693377360493897,
+        "deep_global_auc_norepeat": 0.8089569644995729,
+        "deep_within_user_auc_norepeat": 0.73946024547692,
+        "rel_nmae_norepeat": 0.13486156136391922
+      }
+    },
     "fixed_blend_dual_expert": {
       "label": "固定权重 5 专家网络（含 GRU-Attn，无样本级门控）（3 种子集成，train-only）",
       "protocol": "3 seeds × train-only × val early stop",
@@ -843,6 +1122,44 @@
         "rel_nmae_norepeat": 0.1359729635876686
       }
     },
+    "single_mlp_gru_attn_refit": {
+      "label": "单塔 MLP + GRU-Attn（3 种子因果重训集成）",
+      "protocol": "3 seeds × train+val causal refit using val-locked epochs",
+      "n_params": 340468,
+      "refit_epochs": [
+        12,
+        13,
+        8
+      ],
+      "refit_seconds": 93.14341855049133,
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9193034871926504,
+        "eng_pr_auc": 0.5055283003759117,
+        "eng_within_user_auc": 0.7423758693525611,
+        "eng_within_users": 99,
+        "eng_gauc_weighted": 0.7800051358836715,
+        "eng_brier": 0.027914724795158576,
+        "deep_global_auc": 0.8171964331070103,
+        "deep_pr_auc": 0.784674158554382,
+        "deep_within_user_auc": 0.7340061558561702,
+        "deep_within_users": 123,
+        "deep_gauc_weighted": 0.7715310407281153,
+        "deep_brier": 0.17271590216003205,
+        "deep_acc_05": 0.7388367945694069,
+        "rel_nmae": 0.13490860252385845,
+        "rel_spearman": 0.6860776299617602,
+        "rel_within_user_spearman": 0.5840696707132651,
+        "rel_within_users": 118,
+        "n_samples_norepeat": 81274,
+        "eng_global_auc_norepeat": 0.9095027522782908,
+        "eng_pr_auc_norepeat": 0.45496907447515794,
+        "eng_within_user_auc_norepeat": 0.6982368568318972,
+        "deep_global_auc_norepeat": 0.8112356506585165,
+        "deep_within_user_auc_norepeat": 0.7399994452334994,
+        "rel_nmae_norepeat": 0.13515415615028578
+      }
+    },
     "soft_gated_mmoe": {
       "label": "GRU-Attn 三时间尺度软门控 MMoE（3 种子因果重训集成）",
       "test": {
@@ -871,6 +1188,41 @@
         "deep_global_auc_norepeat": 0.8086951610955407,
         "deep_within_user_auc_norepeat": 0.7415736235385548,
         "rel_nmae_norepeat": 0.1354657359371252
+      }
+    },
+    "hybrid_gbdt_mlp_gru": {
+      "label": "深度 GBDT + 单塔 MLP+GRU-Attn 等权融合（50/50，预先固定）",
+      "blend_weights": {
+        "w_gbdt_eng": 0.5,
+        "w_gbdt_deep": 0.5,
+        "w_gbdt_rel": 0.5
+      },
+      "test": {
+        "n_samples": 86915,
+        "eng_global_auc": 0.9248286758769734,
+        "eng_pr_auc": 0.5175116571225424,
+        "eng_within_user_auc": 0.7617531774425733,
+        "eng_within_users": 99,
+        "eng_gauc_weighted": 0.7925509843545879,
+        "eng_brier": 0.02750293740097816,
+        "deep_global_auc": 0.8196967058953148,
+        "deep_pr_auc": 0.7866618762837437,
+        "deep_within_user_auc": 0.7385139461496864,
+        "deep_within_users": 123,
+        "deep_gauc_weighted": 0.7748111632679179,
+        "deep_brier": 0.1714405077463445,
+        "deep_acc_05": 0.7409768164298453,
+        "rel_nmae": 0.1348238233387358,
+        "rel_spearman": 0.692956608369397,
+        "rel_within_user_spearman": 0.5917172728439296,
+        "rel_within_users": 118,
+        "n_samples_norepeat": 81274,
+        "eng_global_auc_norepeat": 0.916747902869569,
+        "eng_pr_auc_norepeat": 0.47132004482721296,
+        "eng_within_user_auc_norepeat": 0.7191550554546172,
+        "deep_global_auc_norepeat": 0.8136695163333298,
+        "deep_within_user_auc_norepeat": 0.7440897501459565,
+        "rel_nmae_norepeat": 0.13487717883909633
       }
     },
     "hybrid_gbdt_mmoe": {
@@ -1143,9 +1495,141 @@
       "deep_within_user_top20_rate": 0.7121509150452728,
       "deep_within_user_bot20_rate": 0.1784420559659688,
       "deep_within_user_ratio": 3.990936504234681
+    },
+    "single_mlp_gru_attn_refit": {
+      "engage_base_rate": 0.04170741529080136,
+      "engage_topk": {
+        "top_1pct": {
+          "k": 869,
+          "hit_rate": 0.7917146144994246,
+          "lift": 18.982586405301376,
+          "recall": 0.18979310344827585,
+          "n_users": 32,
+          "top10_user_share": 0.8952819332566168
+        },
+        "top_5pct": {
+          "k": 4345,
+          "hit_rate": 0.4527042577675489,
+          "lift": 10.854287052101107,
+          "recall": 0.5426206896551724,
+          "n_users": 73,
+          "top10_user_share": 0.7049482163406214
+        },
+        "top_10pct": {
+          "k": 8691,
+          "hit_rate": 0.3007709124381544,
+          "lift": 7.211449339189569,
+          "recall": 0.721103448275862,
+          "n_users": 99,
+          "top10_user_share": 0.6798987458290185
+        },
+        "top_20pct": {
+          "k": 17383,
+          "hit_rate": 0.1787378473220963,
+          "lift": 4.28551724137931,
+          "recall": 0.857103448275862,
+          "n_users": 127,
+          "top10_user_share": 0.625668756831387
+        },
+        "top_30pct": {
+          "k": 26074,
+          "hit_rate": 0.1271381452788218,
+          "lift": 3.0483343163886336,
+          "recall": 0.9144827586206896,
+          "n_users": 148,
+          "top10_user_share": 0.5846820587558488
+        },
+        "top_50pct": {
+          "k": 43457,
+          "hit_rate": 0.0806084175161654,
+          "lift": 1.9327118919772457,
+          "recall": 0.9663448275862069,
+          "n_users": 164,
+          "top10_user_share": 0.4811422785742228
+        }
+      },
+      "engage_bottom_50pct_hit_rate": 0.0028073082056238206,
+      "engage_within_user_top20_rate": 0.1871517937556853,
+      "engage_within_user_bot20_rate": 0.015819294003030338,
+      "engage_within_user_ratio": 11.830603421355882,
+      "deep_base_rate": 0.44156934936432146,
+      "deep_top10_rate": 0.9165803704982165,
+      "deep_top20_rate": 0.845596272219985,
+      "deep_bot20_rate": 0.08381752286716908,
+      "deep_top_bot_ratio": 10.0885380919698,
+      "deep_accuracy_05": 0.7388367945694069,
+      "deep_within_user_top20_rate": 0.7090496914186155,
+      "deep_within_user_bot20_rate": 0.1831642585320013,
+      "deep_within_user_ratio": 3.8711138139143824
+    },
+    "hybrid_gbdt_mlp_gru": {
+      "engage_base_rate": 0.04170741529080136,
+      "engage_topk": {
+        "top_1pct": {
+          "k": 869,
+          "hit_rate": 0.7940161104718066,
+          "lift": 19.03776834252609,
+          "recall": 0.19034482758620688,
+          "n_users": 28,
+          "top10_user_share": 0.906789413118527
+        },
+        "top_5pct": {
+          "k": 4345,
+          "hit_rate": 0.4614499424626007,
+          "lift": 11.063978413555017,
+          "recall": 0.5531034482758621,
+          "n_users": 70,
+          "top10_user_share": 0.7240506329113924
+        },
+        "top_10pct": {
+          "k": 8691,
+          "hit_rate": 0.30387757450235875,
+          "lift": 7.285936382861382,
+          "recall": 0.728551724137931,
+          "n_users": 89,
+          "top10_user_share": 0.6986537797721781
+        },
+        "top_20pct": {
+          "k": 17383,
+          "hit_rate": 0.18086636368866132,
+          "lift": 4.33655172413793,
+          "recall": 0.8673103448275862,
+          "n_users": 117,
+          "top10_user_share": 0.6550077662083645
+        },
+        "top_30pct": {
+          "k": 26074,
+          "hit_rate": 0.128633888164455,
+          "lift": 3.0841970730520294,
+          "recall": 0.9252413793103448,
+          "n_users": 141,
+          "top10_user_share": 0.6188540308353149
+        },
+        "top_50pct": {
+          "k": 43457,
+          "hit_rate": 0.08118369882872725,
+          "lift": 1.9465051541238148,
+          "recall": 0.9732413793103448,
+          "n_users": 166,
+          "top10_user_share": 0.5215270267160641
+        }
+      },
+      "engage_bottom_50pct_hit_rate": 0.0022320401307009065,
+      "engage_within_user_top20_rate": 0.19056135375360758,
+      "engage_within_user_bot20_rate": 0.012062377984258606,
+      "engage_within_user_ratio": 15.797992236878168,
+      "deep_base_rate": 0.44156934936432146,
+      "deep_top10_rate": 0.9201472787941549,
+      "deep_top20_rate": 0.8453661623425186,
+      "deep_bot20_rate": 0.07996318241960536,
+      "deep_top_bot_ratio": 10.571942446043167,
+      "deep_accuracy_05": 0.7409768164298453,
+      "deep_within_user_top20_rate": 0.7128553517107751,
+      "deep_within_user_bot20_rate": 0.1778896586572988,
+      "deep_within_user_ratio": 4.007289446117146
     }
   },
-  "protocol_note": "单塔 MLP、固定权重 5 专家与软门控 MMoE 均使用相同 3 个种子、只在 train 上训练并以 val 早停，test 列为 3 种子集成；与 GBDT 融合的 soft_gated_mmoe 为按 val 锁定轮数在 train+val 上重训的版本。",
+  "protocol_note": "单塔 MLP、单塔 MLP+GRU-Attn、固定权重 5 专家与软门控 MMoE 均使用相同 3 个种子、只在 train 上训练并以 val 早停，test 列为 3 种子集成；与 GBDT 融合的 soft_gated_mmoe 为按 val 锁定轮数在 train+val 上重训的版本。",
   "n_params_soft_gated_mmoe": 484086,
   "blend_weights": {
     "w_gbdt_eng": 0.5,
@@ -1156,5 +1640,11 @@
     "w_gbdt_eng": 0.05,
     "w_gbdt_deep": 0.75,
     "w_gbdt_rel": 0.5
+  },
+  "ladder_n_params": {
+    "single_mlp": 246147,
+    "single_mlp_gru_attn": 340468,
+    "fixed_blend_dual_expert": 476598,
+    "soft_gated_mmoe": 484086
   }
 }

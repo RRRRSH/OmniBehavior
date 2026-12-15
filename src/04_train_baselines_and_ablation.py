@@ -17,6 +17,7 @@
 """
 
 import json
+import sys
 import time
 import warnings
 
@@ -32,6 +33,7 @@ from utils_eval import (
     cluster_bootstrap_metric_diff,
     evaluate_predictions,
     get_feature_sets,
+    in_post_event_window,
     load_full_dataframe,
     paired_within_user_test,
 )
@@ -221,6 +223,45 @@ def fit_tuned_lgb_ensemble(df_tr, df_val, df_te, cols):
     )
 
 
+def compute_post_cross_slices(df_te: pd.DataFrame, gb_preds, no_rtx_preds) -> dict:
+    s_search = df_te["rt_x_steps_since_search"].values
+    s_mall = df_te["rt_x_steps_since_mall"].values
+    s_cs = df_te["rt_x_steps_since_cs"].values
+    same_day_x = (df_te["rt_x_same_day_search"].values > 0) | (df_te["rt_x_same_day_mall"].values > 0) | (df_te["rt_x_same_day_cs"].values > 0)
+    slice_defs = [
+        ("post_cross_10v", "刚发生搜索/商城/客服后前 10 条视频内（steps < 10）", in_post_event_window(s_search, 10) | in_post_event_window(s_mall, 10) | in_post_event_window(s_cs, 10)),
+        ("post_cross_25v", "刚发生搜索/商城/客服后前 25 条视频内（steps < 25）", in_post_event_window(s_search, 25) | in_post_event_window(s_mall, 25) | in_post_event_window(s_cs, 25)),
+        ("post_search_10v", "刚搜索后前 10 条视频内（steps < 10）", in_post_event_window(s_search, 10)),
+        ("post_mall_10v", "刚逛商城后前 10 条视频内（steps < 10）", in_post_event_window(s_mall, 10)),
+        ("same_day_cross", "当日已发生过搜索/商城/客服后的视频", same_day_x),
+    ]
+    slice_comp = {}
+    for skey, slabel, mask in slice_defs:
+        sub = df_te.loc[mask].reset_index(drop=True)
+        m_old = evaluate_predictions(sub, no_rtx_preds[0][mask], no_rtx_preds[1][mask], no_rtx_preds[2][mask])
+        m_new = evaluate_predictions(sub, gb_preds[0][mask], gb_preds[1][mask], gb_preds[2][mask])
+        u_s, ye_s, yd_s = sub["uid"].values, sub["y_engage"].values, sub["y_deep10"].values
+        sig = {
+            "eng_global_auc_diff": cluster_bootstrap_metric_diff(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask], "roc_auc", n_boot=1000, seed=1),
+            "eng_pr_auc_diff": cluster_bootstrap_metric_diff(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask], "pr_auc", n_boot=1000, seed=2),
+            "deep_global_auc_diff": cluster_bootstrap_metric_diff(u_s, yd_s, gb_preds[1][mask], no_rtx_preds[1][mask], "roc_auc", n_boot=1000, seed=3),
+            "eng_within_user_auc_diff": paired_within_user_test(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask]),
+        }
+        slice_comp[skey] = {
+            "label": slabel, "n": int(mask.sum()), "n_users": int(np.unique(u_s).size),
+            "without_rt_cross": m_old, "with_rt_cross": m_new, "significance": sig,
+        }
+        ea = sig["eng_global_auc_diff"]
+        print(
+            f"  {skey:16s} (n={mask.sum():5d}) | Eng AUC: {m_old['eng_global_auc']:.4f}->{m_new['eng_global_auc']:.4f} "
+            f"[Δ95%CI {ea['ci_low']:+.4f},{ea['ci_high']:+.4f}] "
+            f"(PR: {m_old['eng_pr_auc']:.4f}->{m_new['eng_pr_auc']:.4f}) | "
+            f"Deep AUC: {m_old['deep_global_auc']:.4f}->{m_new['deep_global_auc']:.4f} | "
+            f"NMAE: {m_old['rel_nmae']:.4f}->{m_new['rel_nmae']:.4f}"
+        )
+    return slice_comp
+
+
 def main():
     t0 = time.time()
     OUT_RES.mkdir(parents=True, exist_ok=True)
@@ -230,6 +271,19 @@ def main():
     df_tr = df[df["split"] == "train"].reset_index(drop=True)
     df_val = df[df["split"] == "val"].reset_index(drop=True)
     df_te = df[df["split"] == "test"].reset_index(drop=True)
+
+    if "--only-post-cross-slices" in sys.argv:
+        print("[04] Recomputing post_cross_slice_comparison with strict window & n_boot=1000...")
+        abl = np.load(OUT_RES / "ablation_test_preds.npz")
+        gb_preds = tuple(abl[f"abl_full_all__{t}"].astype(np.float64) for t in ("eng", "deep", "rel"))
+        no_rtx_preds = tuple(abl[f"abl_no_rt_cross_seq__{t}"].astype(np.float64) for t in ("eng", "deep", "rel"))
+        with open(OUT_RES / "baselines_and_ablation.json", "r", encoding="utf-8") as f:
+            results = json.load(f)
+        results["post_cross_slice_comparison"] = compute_post_cross_slices(df_te, gb_preds, no_rtx_preds)
+        with open(OUT_RES / "baselines_and_ablation.json", "w", encoding="utf-8") as f:
+            json.dump(results, f, ensure_ascii=False, indent=2)
+        print(f"[04] Updated post_cross_slice_comparison in baselines_and_ablation.json | Elapsed: {time.time() - t0:.1f}s")
+        return
     n_full = len(fsets["full_all"])
     print(f"[04] Loaded 4x-train dataset: train={len(df_tr):,}, val={len(df_val):,}, test={len(df_te):,} | full features={n_full}")
 
@@ -359,43 +413,7 @@ def main():
 
     # 6. Local Slice A/B Comparison: Without vs With Unified Cross-Scene Real-Time Order
     print("\n=== [04] Local Slice A/B Comparison (Without vs With Unified Cross-Scene Real-Time Order) ===")
-    s_search = np.expm1(df_te["rt_x_steps_since_search"].values)
-    s_mall = np.expm1(df_te["rt_x_steps_since_mall"].values)
-    s_cs = np.expm1(df_te["rt_x_steps_since_cs"].values)
-    same_day_x = (df_te["rt_x_same_day_search"].values > 0) | (df_te["rt_x_same_day_mall"].values > 0) | (df_te["rt_x_same_day_cs"].values > 0)
-    slice_defs = [
-        ("post_cross_10v", "刚发生搜索/商城/客服后 ≤10 条视频内", (s_search <= 10.5) | (s_mall <= 10.5) | (s_cs <= 10.5)),
-        ("post_cross_25v", "刚发生搜索/商城/客服后 ≤25 条视频内", (s_search <= 25.5) | (s_mall <= 25.5) | (s_cs <= 25.5)),
-        ("post_search_10v", "刚搜索后 ≤10 条视频内", s_search <= 10.5),
-        ("post_mall_10v", "刚逛商城后 ≤10 条视频内", s_mall <= 10.5),
-        ("same_day_cross", "当日已发生过搜索/商城/客服后的视频", same_day_x),
-    ]
-    slice_comp = {}
-    for skey, slabel, mask in slice_defs:
-        sub = df_te.loc[mask].reset_index(drop=True)
-        m_old = evaluate_predictions(sub, no_rtx_preds[0][mask], no_rtx_preds[1][mask], no_rtx_preds[2][mask])
-        m_new = evaluate_predictions(sub, gb_preds[0][mask], gb_preds[1][mask], gb_preds[2][mask])
-        u_s, ye_s, yd_s = sub["uid"].values, sub["y_engage"].values, sub["y_deep10"].values
-        # 用户级整群 bootstrap：切片内的提升是否超出抽样波动
-        sig = {
-            "eng_global_auc_diff": cluster_bootstrap_metric_diff(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask], "roc_auc", n_boot=300, seed=1),
-            "eng_pr_auc_diff": cluster_bootstrap_metric_diff(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask], "pr_auc", n_boot=300, seed=2),
-            "deep_global_auc_diff": cluster_bootstrap_metric_diff(u_s, yd_s, gb_preds[1][mask], no_rtx_preds[1][mask], "roc_auc", n_boot=300, seed=3),
-            "eng_within_user_auc_diff": paired_within_user_test(u_s, ye_s, gb_preds[0][mask], no_rtx_preds[0][mask]),
-        }
-        slice_comp[skey] = {
-            "label": slabel, "n": int(mask.sum()), "n_users": int(np.unique(u_s).size),
-            "without_rt_cross": m_old, "with_rt_cross": m_new, "significance": sig,
-        }
-        ea = sig["eng_global_auc_diff"]
-        print(
-            f"  {skey:16s} (n={mask.sum():5d}) | Eng AUC: {m_old['eng_global_auc']:.4f}->{m_new['eng_global_auc']:.4f} "
-            f"[Δ95%CI {ea['ci_low']:+.4f},{ea['ci_high']:+.4f}] "
-            f"(PR: {m_old['eng_pr_auc']:.4f}->{m_new['eng_pr_auc']:.4f}) | "
-            f"Deep AUC: {m_old['deep_global_auc']:.4f}->{m_new['deep_global_auc']:.4f} | "
-            f"NMAE: {m_old['rel_nmae']:.4f}->{m_new['rel_nmae']:.4f}"
-        )
-    results["post_cross_slice_comparison"] = slice_comp
+    results["post_cross_slice_comparison"] = compute_post_cross_slices(df_te, gb_preds, no_rtx_preds)
 
     # 7. Counterfactual Timing/Order Sensitivity Check（模型敏感度：在全部测试样本上做成对特征扰动）
     print(f"\n=== [04] Counterfactual Timing & Order Sensitivity Test (LightGBM {n_full}f, all test rows) ===")

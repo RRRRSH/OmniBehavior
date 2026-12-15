@@ -19,6 +19,8 @@
 """
 
 import json
+import os
+import sys
 import time
 
 import numpy as np
@@ -94,6 +96,41 @@ class SingleTowerMTL(nn.Module):
             torch.sigmoid(self.head_rel(h).squeeze(-1)),
             None,
         )
+
+
+class SingleTowerGRUAttn(nn.Module):
+    """单塔 MLP + GRU-TargetAttention 对照（直接拼接全特征与序列编码，无专家分组与门控）。"""
+    def __init__(self, in_dim: int, d_content: int, seq_dim: int = 10, hidden_seq: int = 48, hidden: int = 256, dropout: float = 0.25):
+        super().__init__()
+        exp_dim = 112
+        self.content_enc = MLPBlock(d_content, 176, exp_dim, dropout=dropout)
+        self.seq_in = nn.Sequential(
+            nn.Linear(seq_dim, hidden_seq),
+            nn.LayerNorm(hidden_seq),
+            nn.GELU(),
+        )
+        self.gru = nn.GRU(input_size=hidden_seq, hidden_size=hidden_seq, num_layers=1, batch_first=True)
+        self.q_proj = nn.Linear(exp_dim, hidden_seq)
+        self.attn_net = nn.Sequential(
+            nn.Linear(hidden_seq * 4, 48),
+            nn.GELU(),
+            nn.Linear(48, 1),
+        )
+        self.trunk = SingleTowerMTL(in_dim + hidden_seq * 2, hidden=hidden, dropout=dropout)
+
+    def forward(self, x_all, x_seq, x_c):
+        hc = self.content_enc(x_c)
+        valid_mask = x_seq[:, :, 0] > 0.5
+        has_any = valid_mask.any(dim=1, keepdim=True).float()
+        s_emb = self.seq_in(x_seq)
+        gru_out, h_n = self.gru(s_emb)
+        h_last = h_n.squeeze(0) * has_any
+        q = self.q_proj(hc).unsqueeze(1).expand_as(gru_out)
+        din_in = torch.cat([gru_out, q, gru_out * q, gru_out - q], dim=-1)
+        logits = self.attn_net(din_in).squeeze(-1).masked_fill(~valid_mask, -1e4)
+        w = torch.softmax(logits, dim=-1) * valid_mask.float()
+        h_attn = torch.sum(gru_out * w.unsqueeze(-1), dim=1) * has_any
+        return self.trunk(torch.cat([x_all, h_last, h_attn], dim=-1))
 
 
 class RealtimeGRUAttentionExpert(nn.Module):
@@ -261,6 +298,12 @@ def fit_scalers_and_tensors(
 def build_model(model_type: str, tensors: dict, device: torch.device):
     if model_type == "single_mlp":
         return SingleTowerMTL(tensors["train"]["all"].shape[1]).to(device)
+    if model_type == "single_mlp_gru_attn":
+        return SingleTowerGRUAttn(
+            in_dim=tensors["train"]["all"].shape[1],
+            d_content=tensors["train"]["c"].shape[1],
+            seq_dim=tensors["train"]["seq"].shape[2],
+        ).to(device)
     mode = "soft_gate" if model_type == "soft_gated_mmoe" else "fixed_blend"
     return ThreeTimescaleGatedMMoE(
         d_content=tensors["train"]["c"].shape[1],
@@ -283,13 +326,15 @@ def predict_split(model, model_type: str, tensors: dict, split_name: str, N: int
     pe = np.zeros(N, dtype=np.float32)
     pd_ = np.zeros(N, dtype=np.float32)
     pr = np.zeros(N, dtype=np.float32)
-    gates_out = np.zeros((N, 3, 5), dtype=np.float32) if model_type != "single_mlp" else None
+    gates_out = np.zeros((N, 3, 5), dtype=np.float32) if model_type not in ("single_mlp", "single_mlp_gru_attn") else None
     bs = 8192
     sp = tensors[split_name]
     for s in range(0, N, bs):
         e = min(s + bs, N)
         if model_type == "single_mlp":
             le, ld, r_hat, _ = model(sp["all"][s:e])
+        elif model_type == "single_mlp_gru_attn":
+            le, ld, r_hat, _ = model(sp["all"][s:e], sp["seq"][s:e], sp["c"][s:e])
         else:
             le, ld, r_hat, g_w = model(
                 sp["seq"][s:e], sp["c"][s:e], sp["rt"][s:e], sp["s"][s:e],
@@ -342,6 +387,8 @@ def train_one_model(
             opt.zero_grad(set_to_none=True)
             if model_type == "single_mlp":
                 le, ld, r_hat, _ = model(sp_tr["all"][idx])
+            elif model_type == "single_mlp_gru_attn":
+                le, ld, r_hat, _ = model(sp_tr["all"][idx], sp_tr["seq"][idx], sp_tr["c"][idx])
             else:
                 le, ld, r_hat, _ = model(
                     sp_tr["seq"][idx], sp_tr["c"][idx], sp_tr["rt"][idx], sp_tr["s"][idx],
@@ -392,7 +439,8 @@ def train_one_model(
     }
 
 
-def refit_trainval_mmoe(
+def refit_trainval_model(
+    model_type: str,
     tensors: dict,
     df_tr: pd.DataFrame,
     df_val: pd.DataFrame,
@@ -407,14 +455,14 @@ def refit_trainval_mmoe(
     set_seed(seed)
     tv_tensors = {
         k: torch.cat([tensors["train"][k], tensors["val"][k]], dim=0)
-        for k in ("seq", "c", "rt", "s", "l", "cr", "p", "g")
+        for k in ("all", "seq", "c", "rt", "s", "l", "cr", "p", "g")
     }
     ye_tv = torch.from_numpy(np.concatenate([df_tr["y_engage"].values, df_val["y_engage"].values]).astype(np.float32)).to(device)
     yd_tv = torch.from_numpy(np.concatenate([df_tr["y_deep10"].values, df_val["y_deep10"].values]).astype(np.float32)).to(device)
     yr_tv = torch.from_numpy(np.concatenate([df_tr["y_rel_ratio"].values, df_val["y_rel_ratio"].values]).astype(np.float32)).to(device)
     N_tv = len(ye_tv)
 
-    model = build_model("soft_gated_mmoe", tensors, device)
+    model = build_model(model_type, tensors, device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1.5e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(n_epochs, 10), eta_min=5e-5)
     bce = nn.BCEWithLogitsLoss()
@@ -426,10 +474,15 @@ def refit_trainval_mmoe(
         for s in range(0, N_tv, batch_size):
             idx = perm[s:s + batch_size]
             opt.zero_grad(set_to_none=True)
-            le, ld, r_hat, _ = model(
-                tv_tensors["seq"][idx], tv_tensors["c"][idx], tv_tensors["rt"][idx], tv_tensors["s"][idx],
-                tv_tensors["l"][idx], tv_tensors["cr"][idx], tv_tensors["p"][idx], tv_tensors["g"][idx],
-            )
+            if model_type == "single_mlp":
+                le, ld, r_hat, _ = model(tv_tensors["all"][idx])
+            elif model_type == "single_mlp_gru_attn":
+                le, ld, r_hat, _ = model(tv_tensors["all"][idx], tv_tensors["seq"][idx], tv_tensors["c"][idx])
+            else:
+                le, ld, r_hat, _ = model(
+                    tv_tensors["seq"][idx], tv_tensors["c"][idx], tv_tensors["rt"][idx], tv_tensors["s"][idx],
+                    tv_tensors["l"][idx], tv_tensors["cr"][idx], tv_tensors["p"][idx], tv_tensors["g"][idx],
+                )
             ye, yd, yr = ye_tv[idx], yd_tv[idx], yr_tv[idx]
             valid_r = (yr >= 0).float()
             loss_r = (sharp_l1(r_hat, torch.clamp(yr, 0.0, 1.0)) * valid_r).sum() / (valid_r.sum() + 1e-6)
@@ -439,8 +492,23 @@ def refit_trainval_mmoe(
             opt.step()
         sched.step()
 
-    pe_t, pd_t, pr_t, gates_t = predict_split(model, "soft_gated_mmoe", tensors, "test", len(df_te))
+    pe_t, pd_t, pr_t, gates_t = predict_split(model, model_type, tensors, "test", len(df_te))
     return pe_t, pd_t, pr_t, gates_t, model
+
+
+def refit_trainval_mmoe(
+    tensors: dict,
+    df_tr: pd.DataFrame,
+    df_val: pd.DataFrame,
+    df_te: pd.DataFrame,
+    device: torch.device,
+    seed: int,
+    n_epochs: int,
+    batch_size: int = 2048,
+    lr: float = 9.0e-4,
+):
+    """兼容旧接口：调用通用 refit_trainval_model('soft_gated_mmoe', ...)。"""
+    return refit_trainval_model("soft_gated_mmoe", tensors, df_tr, df_val, df_te, device, seed, n_epochs, batch_size, lr)
 
 
 def tune_blend_weights_on_val(df_val: pd.DataFrame, gb_val: dict, nn_val: tuple):
@@ -787,7 +855,7 @@ def main():
         runs = []
         val_ens = [np.zeros(len(df_val), dtype=np.float64) for _ in range(3)]
         te_ens = [np.zeros(len(df_te), dtype=np.float64) for _ in range(3)]
-        g_ens = np.zeros((len(df_te), 3, 5), dtype=np.float64) if model_type != "single_mlp" else None
+        g_ens = np.zeros((len(df_te), 3, 5), dtype=np.float64) if model_type not in ("single_mlp", "single_mlp_gru_attn") else None
         for sd in seeds:
             t1 = time.time()
             r = train_one_model(model_type, tensors, df_tr, df_val, df_te, device, seed=sd)
@@ -809,9 +877,173 @@ def main():
 
     ladder_labels = {
         "single_mlp": f"单塔多任务 MLP（{n_full} 维全特征直接拼接）",
+        "single_mlp_gru_attn": "单塔 MLP + GRU-Attn（全特征拼接 + 近期 12 条有序序列，无专家分组）",
         "fixed_blend_dual_expert": "固定权重 5 专家网络（含 GRU-Attn，无样本级门控）",
         "soft_gated_mmoe": "GRU-Attn 三时间尺度软门控 MMoE",
     }
+    if "--only-single-gru-attn" in sys.argv:
+        mt = "single_mlp_gru_attn"
+        mlabel = ladder_labels[mt]
+        res_path = OUT_RES / "mmoe_results.json"
+        lad_path = OUT_RES / "mmoe_ladder_test_preds.npz"
+        existing_json = json.loads(res_path.read_text(encoding="utf-8"))
+        with np.load(lad_path) as zf:
+            old_lad = {k: zf[k] for k in zf.files}
+
+        ladder_n_params = {}
+        for arch in ladder_labels:
+            tmp_m = build_model(arch, tensors, device)
+            ladder_n_params[arch] = int(sum(p.numel() for p in tmp_m.parameters() if p.requires_grad))
+            del tmp_m
+
+        print(f"\n[05] Incremental run: {mt} (params={ladder_n_params[mt]:,}) x {len(seeds)} seeds (train-only + val early stop)...", flush=True)
+        t_mt0 = time.time()
+        runs, stats, ens_val, ens_te, val_ens, te_ens, _ = run_seeds(mt)
+        train_sec = float(time.time() - t_mt0)
+        print(f"  >> {mt} 3-seed ensemble (train-only, {train_sec:.1f}s) | Eng={ens_te['eng_global_auc']:.4f} (WU={ens_te['eng_within_user_auc']:.4f}, "
+              f"PR={ens_te['eng_pr_auc']:.4f}) | Deep={ens_te['deep_global_auc']:.4f} (WU={ens_te['deep_within_user_auc']:.4f}) | "
+              f"NMAE={ens_te['rel_nmae']:.4f} | seed-mean WU={stats['eng_within_user_auc']['mean']:.4f}±{stats['eng_within_user_auc']['std']:.4f}", flush=True)
+
+        new_entry = {
+            "label": f"{mlabel}（3 种子集成，train-only）",
+            "protocol": "3 seeds × train-only × val early stop",
+            "n_params": ladder_n_params[mt],
+            "train_seconds": train_sec,
+            "best_epochs": [x["best_epoch"] for x in runs],
+            "seed_stats": stats,
+            "seeds": runs,
+            "val": ens_val,
+            "test": ens_te,
+        }
+        ordered_models = {}
+        for k, v in existing_json["models"].items():
+            if k == mt:
+                continue
+            ordered_models[k] = v
+            if k == "single_mlp":
+                ordered_models[mt] = new_entry
+        if mt not in ordered_models:
+            ordered_models[mt] = new_entry
+        existing_json["models"] = ordered_models
+        existing_json["ladder_n_params"] = ladder_n_params
+        existing_json["protocol_note"] = (
+            "单塔 MLP、单塔 MLP+GRU-Attn、固定权重 5 专家与软门控 MMoE 均使用相同 3 个种子、只在 train 上训练并以 val 早停，"
+            "test 列为 3 种子集成；与 GBDT 融合的 soft_gated_mmoe 为按 val 锁定轮数在 train+val 上重训的版本。"
+        )
+        tmp_json = OUT_RES / "mmoe_results.tmp.json"
+        with open(tmp_json, "w", encoding="utf-8") as f:
+            json.dump(existing_json, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_json, res_path)
+
+        for i, t in enumerate(("eng", "deep", "rel")):
+            old_lad[f"{mt}__{t}"] = np.asarray(te_ens[i], dtype=np.float32)
+            old_lad[f"{mt}_val__{t}"] = np.asarray(val_ens[i], dtype=np.float32)
+        tmp_lad = OUT_RES / "mmoe_ladder_test_preds.tmp.npz"
+        np.savez_compressed(tmp_lad, **old_lad)
+        os.replace(tmp_lad, lad_path)
+        print(f"[05] Merged {mt} into mmoe_results.json & mmoe_ladder_test_preds.npz | Elapsed: {time.time() - t0:.1f}s")
+        return
+
+    if "--only-refit-single-gru-attn" in sys.argv:
+        mt = "single_mlp_gru_attn"
+        res_path = OUT_RES / "mmoe_results.json"
+        gb_path = OUT_RES / "gbdt_test_preds.npz"
+        existing_json = json.loads(res_path.read_text(encoding="utf-8"))
+        if mt not in existing_json.get("models", {}):
+            raise RuntimeError(f"Missing {mt} in mmoe_results.json; run --only-single-gru-attn first.")
+        seed_runs_b = existing_json["models"][mt]["seeds"]
+        assert [int(r["seed"]) for r in seed_runs_b] == seeds, f"Seed mismatch: {seed_runs_b}"
+        with np.load(gb_path) as zgb:
+            gb_ref = {k: zgb[k].astype(np.float64) for k in ("p_eng", "p_deep", "p_rel")}
+
+        tmp_m = build_model(mt, tensors, device)
+        n_params_b = int(sum(p.numel() for p in tmp_m.parameters() if p.requires_grad))
+        del tmp_m
+
+        refit_epochs = [max(8, int(sr["best_epoch"])) for sr in seed_runs_b]
+        print(f"\n[05] Refitting 3-seed {mt} on train+val (<=11/02, strictly causal) for locked epochs={refit_epochs}...", flush=True)
+        t_rf0 = time.time()
+        pe_ens = np.zeros(len(df_te), dtype=np.float64)
+        pd_ens = np.zeros(len(df_te), dtype=np.float64)
+        pr_ens = np.zeros(len(df_te), dtype=np.float64)
+        for sr, nep in zip(seed_runs_b, refit_epochs):
+            t1 = time.time()
+            pe_rf, pd_rf, pr_rf, _, _ = refit_trainval_model(
+                mt, tensors, df_tr, df_val, df_te, device, seed=int(sr["seed"]), n_epochs=nep
+            )
+            pe_ens += pe_rf / len(seeds)
+            pd_ens += pd_rf / len(seeds)
+            pr_ens += pr_rf / len(seeds)
+            print(f"     refit {mt} seed={sr['seed']:4d} ({nep} epochs, {time.time()-t1:.1f}s)", flush=True)
+        refit_sec = float(time.time() - t_rf0)
+
+        nn_te = evaluate_predictions(df_te, pe_ens, pd_ens, pr_ens)
+        pe_hyb = 0.5 * (gb_ref["p_eng"] + pe_ens)
+        pd_hyb = 0.5 * (gb_ref["p_deep"] + pd_ens)
+        pr_hyb = 0.5 * (gb_ref["p_rel"] + pr_ens)
+        hyb_te = evaluate_predictions(df_te, pe_hyb, pd_hyb, pr_hyb)
+        print(
+            f"  >> {mt} (Refit<=11/2, {refit_sec:.1f}s) | Eng={nn_te['eng_global_auc']:.4f} (WU={nn_te['eng_within_user_auc']:.4f}, PR={nn_te['eng_pr_auc']:.4f}) | "
+            f"Deep WU={nn_te['deep_within_user_auc']:.4f} | NMAE={nn_te['rel_nmae']:.4f}",
+            flush=True,
+        )
+        print(
+            f"  >> Hybrid GBDT+{mt} 50/50 | Eng={hyb_te['eng_global_auc']:.4f} (WU={hyb_te['eng_within_user_auc']:.4f}, PR={hyb_te['eng_pr_auc']:.4f}) | "
+            f"Deep WU={hyb_te['deep_within_user_auc']:.4f} | NMAE={hyb_te['rel_nmae']:.4f}",
+            flush=True,
+        )
+
+        pred_path = OUT_RES / "single_mlp_gru_attn_refit_preds.npz"
+        tmp_pred = OUT_RES / "single_mlp_gru_attn_refit_preds.tmp.npz"
+        np.savez_compressed(
+            tmp_pred,
+            p_eng_nn=pe_ens.astype(np.float32),
+            p_deep_nn=pd_ens.astype(np.float32),
+            p_rel_nn=pr_ens.astype(np.float32),
+            p_eng_hybrid=pe_hyb.astype(np.float32),
+            p_deep_hybrid=pd_hyb.astype(np.float32),
+            p_rel_hybrid=pr_hyb.astype(np.float32),
+        )
+        os.replace(tmp_pred, pred_path)
+
+        k_nn_refit = "single_mlp_gru_attn_refit"
+        k_hyb_b = "hybrid_gbdt_mlp_gru"
+        entry_nn = {
+            "label": "单塔 MLP + GRU-Attn（3 种子因果重训集成）",
+            "protocol": "3 seeds × train+val causal refit using val-locked epochs",
+            "n_params": n_params_b,
+            "refit_epochs": refit_epochs,
+            "refit_seconds": refit_sec,
+            "test": nn_te,
+        }
+        entry_hyb = {
+            "label": "深度 GBDT + 单塔 MLP+GRU-Attn 等权融合（50/50，预先固定）",
+            "blend_weights": {"w_gbdt_eng": 0.50, "w_gbdt_deep": 0.50, "w_gbdt_rel": 0.50},
+            "test": hyb_te,
+        }
+        ordered_models = {}
+        for k, v in existing_json["models"].items():
+            if k in (k_nn_refit, k_hyb_b):
+                continue
+            if k == "soft_gated_mmoe":
+                ordered_models[k_nn_refit] = entry_nn
+            if k == "hybrid_gbdt_mmoe":
+                ordered_models[k_hyb_b] = entry_hyb
+            ordered_models[k] = v
+        if k_nn_refit not in ordered_models:
+            ordered_models[k_nn_refit] = entry_nn
+        if k_hyb_b not in ordered_models:
+            ordered_models[k_hyb_b] = entry_hyb
+        existing_json["models"] = ordered_models
+        existing_json.setdefault("business_lift", {})[k_nn_refit] = evaluate_business_lift(df_te, pe_ens, pd_ens)
+        existing_json["business_lift"][k_hyb_b] = evaluate_business_lift(df_te, pe_hyb, pd_hyb)
+
+        tmp_json = OUT_RES / "mmoe_results.tmp.json"
+        with open(tmp_json, "w", encoding="utf-8") as f:
+            json.dump(existing_json, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_json, res_path)
+        print(f"[05] Saved {pred_path.name} and updated mmoe_results.json | Elapsed: {time.time() - t0:.1f}s")
+        return
     ladder_preds = {}
     for mt, mlabel in ladder_labels.items():
         print(f"\n[05] Training {mt} x {len(seeds)} seeds (train-only + val early stop)...", flush=True)

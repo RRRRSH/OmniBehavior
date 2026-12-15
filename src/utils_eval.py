@@ -188,6 +188,13 @@ def repeat_exposure_mask(df: pd.DataFrame) -> np.ndarray:
     return has_txt & (dup_last | dup_r5)
 
 
+def in_post_event_window(log_steps: np.ndarray, max_videos: int = 10) -> np.ndarray:
+    """steps_since_* 在跨场景事件发生时置 0、每条视频特征提取后 +1，
+    因此严格前 max_videos 条视频对应整数步数 0..max_videos-1（浮点还原容差 0.5）。"""
+    steps = np.expm1(np.asarray(log_steps, dtype=np.float64))
+    return steps < (max_videos - 0.5)
+
+
 def add_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
     """构造 18 维物理期望相对时长 & 用户-视频高阶比值交叉特征（只基于曝光前特征）。"""
     dur = np.maximum(df["duration"].values.astype(np.float32), 1.0)
@@ -364,21 +371,83 @@ def paired_within_user_test(uids, y_true, p_a, p_b, min_rows: int = 20, n_boot: 
     }
 
 
+def _prep_sorted_metric(p: np.ndarray, u_code: np.ndarray, y_true: np.ndarray):
+    ord_ = np.argsort(-p, kind="mergesort")
+    ps = p[ord_]
+    is_new = np.empty(len(ps), dtype=bool)
+    is_new[0] = True
+    is_new[1:] = ps[1:] != ps[:-1]
+    gid = np.cumsum(is_new) - 1
+    G = int(gid[-1]) + 1
+    return gid, G, u_code[ord_], y_true[ord_].astype(np.float64)
+
+
+def _weighted_roc_ap(gid: np.ndarray, G: int, uc: np.ndarray, ys: np.ndarray, uw: np.ndarray, metric: str):
+    w = uw[uc]
+    if G == len(ys):
+        wp = w * ys
+        tp = np.cumsum(wp)
+        P = tp[-1]
+        if P == 0.0:
+            return None
+        if metric == "roc_auc":
+            wn = w * (1.0 - ys)
+            N = wn.sum()
+            if N == 0.0:
+                return None
+            tp_prev = np.empty_like(tp)
+            tp_prev[0] = 0.0
+            tp_prev[1:] = tp[:-1]
+            return float(np.dot(wn, 0.5 * (tp + tp_prev)) / (P * N))
+        ct = np.cumsum(w)
+        if P == ct[-1]:
+            return None
+        nz = w > 0.0
+        return float(np.dot(wp[nz], tp[nz] / ct[nz]) / P)
+
+    pos = np.bincount(gid, weights=w * ys, minlength=G)
+    if metric == "roc_auc":
+        neg = np.bincount(gid, weights=w * (1.0 - ys), minlength=G)
+        tp = np.cumsum(pos)
+        P, N = tp[-1], neg.sum()
+        if P == 0.0 or N == 0.0:
+            return None
+        tp_prev = np.empty_like(tp)
+        tp_prev[0] = 0.0
+        tp_prev[1:] = tp[:-1]
+        return float(np.dot(neg, 0.5 * (tp + tp_prev)) / (P * N))
+    tot = np.bincount(gid, weights=w, minlength=G)
+    P = pos.sum()
+    if P == 0.0 or P == tot.sum():
+        return None
+    nz = tot > 0.0
+    pos_nz = pos[nz]
+    tp = np.cumsum(pos_nz)
+    ct = np.cumsum(tot[nz])
+    return float(np.dot(pos_nz, tp / ct) / P)
+
+
 def cluster_bootstrap_metric_diff(uids, y_true, p_a, p_b, metric: str = "roc_auc", n_boot: int = 300, seed: int = 0) -> dict:
-    """全局指标（ROC-AUC / PR-AUC）差值的用户级整群 bootstrap 置信区间。"""
+    """全局指标（ROC-AUC / PR-AUC）差值的用户级整群 bootstrap 置信区间（预排序精确加权实现）。"""
     fn = roc_auc_score if metric == "roc_auc" else average_precision_score
     uids = np.asarray(uids)
     y_true = np.asarray(y_true)
     p_a = np.asarray(p_a, dtype=np.float64)
     p_b = np.asarray(p_b, dtype=np.float64)
-    uniq = np.unique(uids)
-    idx_by_u = {u: np.where(uids == u)[0] for u in uniq}
+    uniq, u_code = np.unique(uids, return_inverse=True)
+    U = len(uniq)
+    st_a = _prep_sorted_metric(p_a, u_code, y_true)
+    st_b = _prep_sorted_metric(p_b, u_code, y_true)
     rng = np.random.default_rng(seed)
     diffs = []
     for _ in range(n_boot):
-        ii = np.concatenate([idx_by_u[u] for u in rng.choice(uniq, len(uniq), replace=True)])
-        if 0 < y_true[ii].sum() < len(ii):
-            diffs.append(fn(y_true[ii], p_a[ii]) - fn(y_true[ii], p_b[ii]))
+        uw = np.bincount(rng.integers(0, U, size=U), minlength=U).astype(np.float64)
+        va = _weighted_roc_ap(*st_a, uw, metric)
+        if va is None:
+            continue
+        vb = _weighted_roc_ap(*st_b, uw, metric)
+        if vb is not None:
+            diffs.append(va - vb)
     point = float(fn(y_true, p_a) - fn(y_true, p_b))
     lo, hi = float(np.quantile(diffs, 0.025)), float(np.quantile(diffs, 0.975))
     return {"diff": point, "ci_low": lo, "ci_high": hi, "n_boot": len(diffs), "significant_95": bool(lo > 0 or hi < 0)}

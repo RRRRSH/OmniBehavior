@@ -88,11 +88,11 @@ def make_fig00_architecture(base_abl: dict, mmoe_res: dict):
 
     # Layer 2: 5 Experts + Soft Gate Network (y = 24.5..32.0)
     exp_specs = [
-        (2.0,  "专家 E0：GRU+目标注意力", "1层GRU + DIN Target Attn\n按候选视频检索近12条心流", "#FFEDD5", "#EA580C", "#9A3412"),
+        (2.0,  "专家 E0：GRU+目标注意力", "1层GRU + DIN Target Attn\n按候选视频检索近12条行为", "#FFEDD5", "#EA580C", "#9A3412"),
         (18.0, "专家 E1：短期习惯", "Residual MLP (112维)\n捕捉近 3 天兴趣情绪", "#FEF9C3", "#CA8A04", "#854D0E"),
         (34.0, "专家 E2：长期人格", "Residual MLP (112维)\n捕捉分时长桶稳定偏好", "#DBEAFE", "#2563EB", "#1E40AF"),
         (50.0, "专家 E3：跨场景画像", "High-Dropout MLP (112维)\n融合搜索商城与人口特征", "#D1FAE5", "#059669", "#065F46"),
-        (66.0, "专家 E4：纯内容情境", "Content Encoder (112维)\n独立表征视频自身吸引力", "#EDE9FE", "#7C3AED", "#5B21B6"),
+        (66.0, "专家 E4：内容情境", "Content Encoder (112维)\n独立表征视频自身吸引力", "#EDE9FE", "#7C3AED", "#5B21B6"),
     ]
     for x, t, b, fc, ec, tc in exp_specs:
         box(x, 24.5, 14.8, 7.5, t, b, fc=fc, ec=ec, tc=tc, tsize=9.0, bsize=7.7)
@@ -323,7 +323,7 @@ def make_fig06_gate_interpretability(gate_res: dict):
     """图 6：门控权重与专家屏蔽实验（2×2）：门控分布、屏蔽某专家后的指标变化、随实时状态 / 近 3 天活跃的门控变化。"""
     fig, axes = plt.subplots(2, 2, figsize=(16.5, 11.0), facecolor="white")
     experts = ["realtime", "short_3d", "long_25d", "cross_prof", "content"]
-    exp_cn = ["实时专家(分钟级)", "短期专家(3天)", "长期专家(25天)", "跨场景+画像", "纯内容专家"]
+    exp_cn = ["近期行为专家", "短期专家(3天)", "长期专家(25天)", "跨场景+画像", "内容专家"]
     exp_cols = ["#EA580C", "#F59E0B", "#2563EB", "#10B981", "#8B5CF6"]
 
     # (A) 任务级平均门控
@@ -423,8 +423,8 @@ def make_fig07_cold_start(cs_res: dict, base_abl: dict):
     """图 7：五折未见用户泛化的信息阶梯（误差棒 = 5 折间标准差）。"""
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.4, 5.6), facecolor="white")
     tiers = cs_res["tiers"]
-    order = ["tier0_content_only", "tier1_plus_profile", "tier1b_rt_session", "tier2_1d_hist", "tier3_3d_hist", "tier4_7d_hist", "tier5_28d_full"]
-    xlabels = ["0天\n纯内容", "0天\n+画像", "分钟级\n实时会话", "1天\n历史", "3天\n历史", "7天\n历史", "28天\n全特征"]
+    order = ["tier0a_intrinsic_text", "tier0_content_only", "tier1_plus_profile", "tier1b_rt_session", "tier2_1d_hist", "tier3_3d_hist", "tier4_7d_hist", "tier5_28d_full"]
+    xlabels = ["视频\n与文本", "+全站\n热度", "+静态\n画像", "+近期\n行为", "1天\n历史", "3天\n历史", "7天\n历史", "28天\n全特征"]
     x = np.arange(len(order))
 
     e_gl = [tiers[k]["test"]["eng_global_auc"] for k in order]
@@ -729,14 +729,16 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     L = []
     A = L.append
 
-    A("# OmniBehavior 实验结果总报告（复核修正版）")
+    A("# OmniBehavior 实验结果总报告")
     A("")
-    A("> **题目**：《长周期跨场景视角下的快手用户短视频多维交互预测：内容语义、三时间尺度记忆与未见用户泛化》  ")
-    A(f"> 本文档由 `src/07_generate_report_figures.py` 从 `outputs/results/*.json` 自动生成；11 月测试集 n={n_test:,}，全特征 {n_full} 维。"
+    A("> 《基于多时间尺度行为特征的短视频用户多维反馈预测研究》")
+    A(f"> 本文档由 `src/07_generate_report_figures.py` 从实验结果和探索性分析数据自动生成；11 月测试集 n={n_test:,}，全特征 {n_full} 维。"
       "“显著”均指按用户重抽样的 bootstrap 95% 置信区间不跨 0（Within-User AUC 另附 Wilcoxon 符号秩检验 p 值）。")
     A("")
     A("---")
     A("")
+    from report_comparisons import comparison_report
+    L.extend(comparison_report(rob))
     A("## 〇、本版修正说明（复核中发现并已修正的问题）")
     A("")
     rt = lk.get("retrain_standard_lgbm")
@@ -749,7 +751,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
         txt += (f"同一标准 LightGBM 的互动 Within-User AUC 由 **{o['eng_within_user_auc']:.4f}（含泄露）→ {c['eng_within_user_auc']:.4f}（修正后）**，"
                 f"Global AUC 由 {o['eng_global_auc']:.4f} → {c['eng_global_auc']:.4f}，PR-AUC 由 {o['eng_pr_auc']:.4f} → {c['eng_pr_auc']:.4f}。")
     A(txt)
-    A(f"2. **11 月重复曝光口径突变**：当前视频与“上一条互动视频 / 最近 5 条正反馈视频”文本完全相同的样本，10 月日均占 {rep['oct_daily_mean']*100:.2f}%，11 月日均占 {rep['nov_daily_mean']*100:.2f}%。"
+    A(f"2. **11 月重复曝光口径突变**：当前视频与“上一条互动视频 / 最近 5 条正反馈视频”文本余弦相似度 ≥0.999的样本，10 月日均占 {rep['oct_daily_mean']*100:.2f}%，11 月日均占 {rep['nov_daily_mean']*100:.2f}%。"
       f"这类样本的互动率为 {rep['test_engage_rate_repeat']*100:.1f}%（其余 {rep['test_engage_rate_non_repeat']*100:.1f}%），占测试集正例的 {rep['test_share_of_positives_from_repeat']*100:.1f}%、"
       f"融合模型 Top 1% 的 {rep['test_share_of_hybrid_top1pct_from_repeat']*100:.1f}%。本版所有主要指标同时给出剔除重复曝光后的结果（`*_norepeat`）。")
     A("3. **对比协议统一**：旧版模型阶梯里单塔 MLP、固定权重网络为单种子、只用 train，而软门控 MMoE 为 3 种子、train+val 重训，口径不一致。本版三者统一为相同 3 种子、train-only、val 早停；重训模型单独列出。")
@@ -759,7 +761,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     A("6. **案例与门控解读**：案例改为按公开规则选取（每类取预测值中位数的“典型样本”，并给出成对的反方向案例和失败案例）；新增专家屏蔽实验，检验门控权重能否解读为“模型依赖哪个专家”。")
     A("7. **“冷启动”更名为“未见用户泛化”**：测试用户虽未参与训练，但都是 9–11 月持续活跃的成熟账号，阶梯中的实时/历史特征来自他们自己的行为；本版附逐折结果。")
     A("8. **LLM 对照**：专用模型在 600 条切片上的指标按 `te_row_idx` 用最新预测重算；新增有效 JSON 行对比、同 K 精确率与置信区间，并修正与数据不符的表述（见第八节）。")
-    A("9. **未在本机重跑的部分**：原始日志 `raw_user_data/` 不在本机，01/02/02b/03 的产物沿用旧版（计数修正在 `utils_eval` 加载数据时完成）；LLM 推理（08/08b）无法重跑，沿用原预测，其提示词中的热度比率仍来自修正前的计数。")
+    A("9. **未在本机重跑的部分**：已基于原始日志核查序列跨度和下载标签。01/02/02b/03 的产物沿用旧版（计数修正在 `utils_eval` 加载数据时完成）；LLM 推理（08/08b）未重跑，沿用原预测，其提示词中的热度比率仍来自修正前的计数。")
     A("")
     A("---")
     A("")
@@ -907,19 +909,12 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
         e, dd = d["engage"], d["deep10"]
         A(f"| {d['label']} | {e['within_user_auc']:.4f} [{e['ci'][0]:.3f}, {e['ci'][1]:.3f}]（{e['n_users']}） | "
           f"{dd['within_user_auc']:.4f} [{dd['ci'][0]:.3f}, {dd['ci'][1]:.3f}]（{dd['n_users']}） |")
-    pdif = sci["paired_differences"]
-    pe_, pd_ = pdif["cross_minus_short_engage"], pdif["cross_minus_short_deep10"]
+    common = sci["common_sample_paired"]
     A("")
-    concl = []
-    for lab, d in (("互动", pe_), ("深看", pd_)):
-        if not _excl0(d["ci"]):
-            concl.append(f"{lab}任务上跨场景与短期语义没有显著差别")
-        elif d["diff"] < 0:
-            concl.append(f"{lab}任务上跨场景语义显著弱于短期视频语义（支持“跨场景语义鸿沟”）")
-        else:
-            concl.append(f"{lab}任务上跨场景语义显著强于短期视频语义（不支持“语义鸿沟”）")
-    A(f"> 跨场景 − 短期（同一批用户配对）：互动 {pe_['diff']:+.4f} [{pe_['ci'][0]:+.3f}, {pe_['ci'][1]:+.3f}]，"
-      f"深看 {pd_['diff']:+.4f} [{pd_['ci'][0]:+.3f}, {pd_['ci'][1]:+.3f}]。即" + "；".join(concl) + "。")
+    A(f"> 上表各行使用各自可用的样本。以下仅比较同一批 {common['n_common_rows']:,} 条曝光的语义得分。")
+    for task, label in (("engage","互动"), ("deep10","深看")):
+        d = common[task]
+        A(f"> - {label}（{d['n_users']} 人）跨场景 AUC {d['cross']['within_user_auc']:.4f}，近三天视频 AUC {d['short']['within_user_auc']:.4f}，差 {d['diff_cross_minus_short']:+.4f}，95% CI [{d['diff_ci'][0]:+.4f}, {d['diff_ci'][1]:+.4f}]。")
     A("")
     A("### 2. 12 组特征消融（标准 LightGBM，同一超参，train-only）")
     A("")
@@ -943,7 +938,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     A("")
     A("### 1. 各任务平均门控权重（重训集成）")
     A("")
-    A("| 任务 | 实时 | 短期 3 天 | 长期 25 天 | 跨场景+画像 | 纯内容 |")
+    A("| 任务 | 实时 | 短期 3 天 | 长期 25 天 | 跨场景+画像 | 内容与热度 |")
     A("|---|---:|---:|---:|---:|---:|")
     for tk_n, tcn in [("engage", "显式互动"), ("deep10", "深度观看 ≥10s"), ("rel_ratio", "连续相对时长")]:
         g = gate_res["overall_mean_by_task"][tk_n]
@@ -954,7 +949,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     A("")
     A("| 屏蔽对象 | 互动门控均值 | 互动 WU 变化 | 深看门控均值 | 深看 WU 变化 | 时长门控均值 | NMAE 变化 |")
     A("|---|---:|---:|---:|---:|---:|---:|")
-    cn = {"realtime": "实时专家", "short_3d": "短期专家", "long_25d": "长期专家", "cross_prof": "跨场景+画像专家", "content": "纯内容专家"}
+    cn = {"realtime": "实时专家", "short_3d": "短期专家", "long_25d": "长期专家", "cross_prof": "跨场景+画像专家", "content": "内容专家"}
     for e, r in em["mask_one_expert"].items():
         g = r["mean_gate_by_task"]
         A(f"| {cn[e]} | {g['engage']*100:.1f}% | {r['delta_eng_within_user_auc']:+.4f} | {g['deep10']*100:.1f}% | {r['delta_deep_within_user_auc']:+.4f} | "
@@ -989,7 +984,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     A("")
     A("## 五、五折未见用户泛化")
     A("")
-    A(f"> {cs_res.get('interpretation', '')}")
+    A("> 五折按用户留出，表中报告合并预测后的指标和折间波动。前三档不使用个人行为历史。测试用户已有历史，不能外推至新注册账号。PCA 在训练期整体拟合，未按折重新拟合。")
     A("")
     A("| 信息阶梯 | 互动 Global AUC | 互动 Within-User AUC | 折间均值 ± 标准差（互动 WU） | 互动 PR-AUC | 深看 Within-User AUC | 时长 NMAE (↓) |")
     A("|---|---:|---:|---:|---:|---:|---:|")
@@ -1018,7 +1013,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
     if _excl0(se["within_user_diff_ci"]):
         se_concl = "用户内差异显著，搜索后互动率的变化不能完全归因于用户构成。"
     else:
-        se_concl = "用户内差异不显著：池化统计里“刚搜完互动率大幅下降”主要来自哪些用户在搜索（构成差异 / 辛普森悖论），不能解读为搜索本身降低了互动意愿。"
+        se_concl = "用户内差异不显著。用户构成可能影响池化结果，无法据此作因果推断。"
     sd_txt = (f"深看率的用户内差为 {sd['within_user_mean_diff']*100:+.2f}pp [{sd['within_user_diff_ci'][0]*100:+.2f}, {sd['within_user_diff_ci'][1]*100:+.2f}]"
               + ("（显著）" if _excl0(sd["within_user_diff_ci"]) else "（不显著）") + "。")
     A("")
@@ -1096,7 +1091,7 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
         A("")
         A(f"> 600 条切片：{bs['n_users']} 名用户 × 30 条（真实互动率 {bs['true_engage_rate']*100:.2f}%，深看率 {bs['true_deep10_rate']*100:.2f}%）；"
           f"其中只有 {bs.get('n_users_with_within_user_auc', '?')} 个用户能计算用户内 AUC。")
-        for k in ("recomputed", "prompt_counters", "within_user_auc", "latency", "not_reported"):
+        for k in ("recomputed", "within_user_auc", "not_reported"):
             if k in nt:
                 A(f"> - {nt[k]}")
         A("")
@@ -1133,21 +1128,21 @@ def write_markdown_report(audit: dict, ts_audit: dict, dyn: dict, sem_gap: dict,
             + (f"（融合模型取同样多条时精确率 {um[k]['hybrid_prec_at_same_k']*100:.1f}%）" if um[k].get("hybrid_prec_at_same_k") is not None else "")
             for k in ("local_short", "local_full", "cloud_deepseek_short", "cloud_deepseek_full")) + "。")
         A("")
-        A("关联图：`fig10_llm_vs_specialized_benchmark.png`。")
+        A("旧版延迟来自代理树的批量计时估算，未实测完整融合链路，故不报告加速倍数。")
         A("")
 
     A("---")
     A("")
     A("## 九、局限与未覆盖")
     A("")
-    A("- 原始日志不在本机，数据构建（01/02/02b/03）未重跑；计数修正在加载时完成。`report_cnt` 无对应标签、无法核验；`reduce_similar` 扣除后仍偏高，列为残余风险。")
-    A("- LLM 推理未重跑：提示词中的“点赞率 / 完播率 / 负反馈率”来自修正前计数，LLM 一侧反而拿到了泄露信号，因此本对比对专用模型偏保守；600 条切片只有约 10 个用户可算用户内 AUC，相关置信区间很宽。")
+    A("- 数据构建（01/02/02b/03）未重跑；计数修正在加载时完成。`report_cnt` 无对应标签、无法核验；`reduce_similar` 扣除后仍偏高，列为残余风险。")
+    A("- LLM 推理未重跑：提示词中的“点赞率 / 完播率 / 负反馈率”来自修正前计数，两侧输入并不完全一致，偏差方向未定；600 条切片只有约 10 个用户可算用户内 AUC，相关置信区间很宽。")
     A("- 除未见用户实验外，测试用户与训练用户相同，且都是成熟账号；11 月起日志口径变化（重复曝光）可能影响跨月可比性。")
     A("- 软门控相对固定权重 / 单塔 MLP、融合相对单独 GBDT 的差异，以第二节显著性表为准；门控权重需结合专家屏蔽实验解读。")
     A("")
 
     rep_path = BASE_DIR / "experiment_report.md"
-    rep_path.write_text("\n".join(L), encoding="utf-8")
+    rep_path.write_text("\n".join(L).replace("全场景实时序列（分钟级）", "全场景近期滚动序列").replace("仅前 1–25 条刚看完视频", "加入最近行为及当日统计"), encoding="utf-8")
     print(f"[07] Generated {rep_path}")
 
 

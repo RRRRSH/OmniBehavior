@@ -13,6 +13,7 @@
 """
 
 import json
+import sys
 import time
 import warnings
 
@@ -124,20 +125,51 @@ def main():
     df_tr = df[df["split"] == "train"].reset_index(drop=True)
     df_te = df[df["split"] == "test"].reset_index(drop=True)
 
+    base_intrinsic_text = INTRINSIC_COLS + SEM_PCA_COLS + ["sem_has_video_vec"]
     base_content = INTRINSIC_COLS + POP_COLS + SEM_PCA_COLS + ["sem_has_video_vec"]
     d1_cols = ["d1_vid_cnt", "d1_vid_eng_rate", "d1_vid_deep10_rate", "d1_vid_rel_mean", "sem_sim_d1_comb"]
     d7_cols = ["d7_active_days", "d7_vid_cnt", "d7_vid_eng_rate", "d7_vid_deep10_rate", "d7_vid_rel_mean", "sem_sim_d7_comb"]
     rt_bundle = RT_TAB_COLS + RT_SEM_COLS + INTERACT_RT_COLS
 
     tiers = [
-        ("tier0_content_only", "0 天历史：仅视频内容与多模态文本", 0, base_content),
-        ("tier1_plus_profile", "0 天历史：视频内容 + 静态用户画像", 0, base_content + prof_cols),
-        ("tier1b_rt_session", "分钟级实时会话：仅前 1–25 条刚看完视频", 0.1, base_content + prof_cols + rt_bundle),
-        ("tier2_1d_hist", "1 天历史：+ 实时会话与近 1 天行为语义", 1, base_content + prof_cols + rt_bundle + d1_cols),
-        ("tier3_3d_hist", "3 天历史：+ 实时会话与近 3 天短期历史", 3, base_content + prof_cols + rt_bundle + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"]),
-        ("tier4_7d_hist", "7 天历史：+ 实时会话与近 7 天一周历史", 7, base_content + prof_cols + rt_bundle + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"] + d7_cols),
+        ("tier0a_intrinsic_text", "0 天历史：仅视频固有属性与文本语义（无全站热度）", 0, base_intrinsic_text),
+        ("tier0_content_only", "0 天历史：视频内容 + 全站热度（无个人历史）", 0, base_content),
+        ("tier1_plus_profile", "0 天历史：视频内容 + 全站热度 + 静态用户画像", 0, base_content + prof_cols),
+        ("tier1b_rt_session", "近期滚动序列：仅前 1–25 条刚看完视频", 0.1, base_content + prof_cols + rt_bundle),
+        ("tier2_1d_hist", "1 天历史：+ 近期滚动序列与近 1 天行为语义", 1, base_content + prof_cols + rt_bundle + d1_cols),
+        ("tier3_3d_hist", "3 天历史：+ 近期滚动序列与近 3 天短期历史", 3, base_content + prof_cols + rt_bundle + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"]),
+        ("tier4_7d_hist", "7 天历史：+ 近期滚动序列与近 7 天一周历史", 7, base_content + prof_cols + rt_bundle + SHORT_TAB_COLS + SEM_SHORT_COLS + ["exp_rel_sh"] + d7_cols),
         ("tier5_28d_full", "28 天完整历史：三时间尺度 + 跨场景全特征", 28, fsets["full_all"]),
     ]
+
+    if "--only-tier0a" in sys.argv:
+        key, label, days_hist, cols = tiers[0]
+        print(f"[06] Incremental run: {key} ({len(cols)}f, no popularity)...")
+        m, folds, fsum = run_5fold_unseen_tier(df_tr, df_te, cols)
+        with open(OUT_RES / "cold_start_transfer.json", "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        old_tiers = existing["tiers"]
+        new_tiers = {
+            key: {
+                "label": label, "history_days": days_hist, "n_features": len(cols),
+                "test": m, "fold_summary": fsum, "folds": folds,
+            }
+        }
+        label_map = {k: lbl for k, lbl, _, _ in tiers}
+        for k, lbl, _, _ in tiers[1:]:
+            if k in old_tiers:
+                entry = old_tiers[k]
+                entry["label"] = label_map[k]
+                new_tiers[k] = entry
+        existing["tiers"] = new_tiers
+        with open(OUT_RES / "cold_start_transfer.json", "w", encoding="utf-8") as f:
+            json.dump(existing, f, ensure_ascii=False, indent=2)
+        print(
+            f"  {key:22s} ({len(cols):3d}f) | Eng={m['eng_global_auc']:.4f} (WU={m['eng_within_user_auc']:.4f}, PR={m['eng_pr_auc']:.4f}) | "
+            f"Deep={m['deep_global_auc']:.4f} (WU={m['deep_within_user_auc']:.4f}) | NMAE={m['rel_nmae']:.4f} | "
+            f"Elapsed: {time.time() - t0:.1f}s"
+        )
+        return
 
     out = {
         "protocol": "5-fold unseen-user holdout (train=Sep15-Oct26 80% users, test=Nov3-Nov30 20% unseen users, LightGBM)",
