@@ -5,6 +5,7 @@ raw_user_data/
 # Files exceeding GitHub's hard 100 MiB single-file limit (reproducible via 02b / 03)
 outputs/data/unique_text_embs_f16.npy
 outputs/data/rt_seq_12.npy
+outputs/data/history_semantic/
 
 # Python / OS / IDE artifacts
 __pycache__/
@@ -16,3 +17,8 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local archive and regenerated 48-event sequence experiments
+/.local-archive/sequence48/
+/outputs/results/window48/
+/outputs/results/semantic48/
