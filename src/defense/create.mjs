@@ -257,27 +257,17 @@ table(100,330,[349,274,273],327,[['全量上下文','互动 AUC','深看 AUC'],.
 lineText(102,686,887,175,'大模型根据文字上下文零样本预测。两项 AUC 均在同一用户内计算，互动有 10 名有效用户，深看有 20 名。',21)
 chart(1040,323,780,520,['Qwen','DeepSeek','本文'],[['NMAE',ll.map(z=>+fmt(z.rel_nmae,3))]],{max:.30,format:'0.000',highlight:['#A6B7D1','#488DE1',blue],sz:20})
 footer('仅保留 DeepSeek 输出合法的 465 条，本文模型的时长误差为 0.147，DeepSeek 为 0.214。',21)
-slide('面对未见用户，模型怎样预测当前视频的反馈？','把用户分为五组，轮流留出一组。该组用户不参与训练、验证选轮、标准化和 PCA 拟合。预测时，模型可以读取这位用户已经发生的行为，结合当前候选视频，分别预测互动、深看与相对时长。五折合并后，每条测试曝光只计一次。这个实验覆盖有历史记录的成熟账号。',source4+' E4，主模型折外预测。')
-const cv=study['E4 五折未见用户'].models['主模型']
-heading(100,222,1720,'五折按用户留出，每次用四组用户训练，预测剩余一组的反馈')
-for(const [j,[a,b]] of [
- ['未见用户','已有观看记录、画像\n与跨场景行为'],
- ['构建输入','历史行为序列\n与候选视频特征'],
- ['双分支预测','LightGBM 与 MMoE\n各自预测三项反馈'],
- ['逐任务等权融合','互动概率、深看概率\n和相对观看时长']
-].entries()){
- const x=100+447*j
- box(x,335,379,77,a,25,j===3?teal:blue,white,true)
- box(x,412,379,133,b,21,j===3?mint:pale,ink)
- if(j<3)arrow(x+390,414,47,35,'rightArrow')
-}
-lineText(100,576,1720,86,'五折合并后的 86,915 条测试曝光',26,navy,true)
-for(const [j,t] of ['互动用户内 AUC ↑','深看用户内 AUC ↑','相对时长 NMAE ↓'].entries()){
- const x=100+j*580
- box(x,683,560,68,t,22,pale,ink)
- box(x,751,560,122,fmt(cv[metrics[j]]),40,pale,blue,true)
-}
-footer('模型训练时未见过这些用户，预测时可以使用他们已有的行为历史。零历史新用户仍需单独验证。',21)
+const ladder=await results('validation_v4/ladder/curve')
+const auc=ladder.map(a=>a.mean)
+if(ladder.length!==8 || Math.abs(auc[7]-study['E4 五折未见用户'].models['主模型'].eng_within_user_auc)>1e-7)throw Error('Incomplete ladder')
+slide('面对训练时未见的用户，近期行为仍带来最大单步提升','把用户分成五组，轮流留出一组。每一档都用 LightGBM 与五专家 MMoE 等权融合。加入近期行为后，互动用户内 AUC 从 0.6196 提高到 0.7444，配对差值的 95% 区间为 [0.0842, 0.1634]。再加入日级历史后，全量达到 0.7559。各日档的信息配置不同，不能把差异全部归因于天数。测试用户已有行为历史。','outputs/results/validation_v4/ladder/curve.json，五折合并预测，99 名有效用户。')
+heading(100,227,1720,'五折按用户留出，逐步扩大完整融合模型可用的信息范围')
+chart(120,309,1660,413,ladder.map(a=>a.label),[['互动用户内 AUC',auc.map(pct)]],{type:'line',min:.50,max:.81,ticks:'0.0000',format:'0.0000',sz:18,axis:16})
+for(const [j,[a,b]] of [['视频与热度',fmt(auc[0])+' 增至 '+fmt(auc[1])],['画像基础上加近期行为',fmt(auc[2])+' 增至 '+fmt(auc[3])],['完整历史','互动 AUC 达到 '+fmt(auc[7])]].entries()){
+ const x=100+j*580,fill=j===1?mint:pale
+ box(x,743,560,65,a,21,fill,ink)
+ box(x,808,560,74,b,23,fill,j===1?teal:blue,true)}
+footer('同一融合架构按八档信息分别训练。留出用户已有行为记录，零历史新用户仍需单独验证。',21)
 slide('近期行为贡献最大，融合的额外收益集中在深看','如果业务只优化互动排序，完整的树模型很有竞争力。多任务网络的主要收益是参数共享，动态门控没有展示稳定的额外精度优势。用户只有 200 人，热度快照和退出时间仍有局限。未见用户实验不等于新账号冷启动。',source4+' E1 至 E4，传统基线报告与主报告。')
 for(const [j,[v,t,desc]] of [['+0.0833','首先利用近期行为','加入最近 10 条的六项统计，互动 AUC 从 0.6391 提高到 0.7224。'],['+0.0434','再加入多源特征','进一步加入丰富的行为统计、文本和交叉特征，互动 AUC 达到 0.7658。'],['+0.0039','融合改善深看排序','主实验的深看 AUC 从树模型的 0.7357 提高到 0.7396，也超过独立神经网络。']].entries()){
  const y=247+211*j;box(100,y,387,174,v,40,pale,blue,true);detail(538,y,1260,161,t,desc)}

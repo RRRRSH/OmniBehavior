@@ -6,7 +6,7 @@
 
 ## 0. 第一次接手项目
 
-**负责 PPT 的同学从 [PPT 制作交接指南](PPT制作交接指南.md) 开始。** 直接编辑 [北邮版 V4 演示文稿（28 页）](outputs/OmniBehavior_BUPT_v4.pptx) 的副本即可。制作和排练不需要安装 Python、下载用户日志或重新训练。
+**负责 PPT 的同学从 [PPT 制作交接指南](PPT制作交接指南.md) 开始。** 直接编辑 [北邮版 V4.1 演示文稿（28 页）](outputs/OmniBehavior_BUPT_v4_1.pptx) 的副本即可。制作和排练不需要安装 Python、下载用户日志或重新训练。
 
 | 你要做什么 | 打开哪份材料 |
 |---|---|
@@ -83,7 +83,7 @@
 
 **第 24 页比较整套方案。** 相对 Recent，互动和深看 AUC 分别提高 0.0398 和 0.0291，时长误差相对降低 4.31%。这些差异包含输入特征和模型结构的共同作用。单看融合，第 22 页相对 Full 的深看 AUC 增益是 0.0039。
 
-**两个扩展实验分开读。** 第 25 页只在 600 条曝光上比较专用模型和零样本大模型。第 26 页按用户分五折，主模型合并折外预测为 0.7559、0.7295、0.1432。测试账号有历史记录，不能推断零历史新用户效果。该实验中主模型相对 Full 仅时长改善显著。
+**两个扩展实验分开读。** 第 25 页只在 600 条曝光上比较专用模型和零样本大模型。第 26 页展示[完整融合模型八档曲线](outputs/results/validation_v4/ladder/report.md)。加入近期行为后互动用户内 AUC 由 0.6196 升至 0.7444，28 天全量为 0.7559。
 
 显著性来自用户级配对 Bootstrap 95% 区间，未做多重比较校正。部分对照在查看早期测试结果后追加，应按探索性结果理解。部署成本与线上收益仍需实测。
 
@@ -130,7 +130,7 @@ OmniBehavior/
 │   ├── defense/                      # 新版模板、数据图与演讲备注生成代码
 │   └── report_comparisons.py          # 报告和章节图共用的模型对照表
 └── outputs/
-    ├── OmniBehavior_BUPT_v4.pptx     # 28 页课堂汇报，含演讲备注
+    ├── OmniBehavior_BUPT_v4_1.pptx     # 28 页课堂汇报，含演讲备注
     ├── data/                        # 已附带全部 Parquet 特征表与压缩有序序列张量 rt_seq_12.npz（免下原始数据直接建模）
     ├── results/                     # 全部 JSON / NPZ / Parquet 实验结果、预测、门控分析与 robustness_audit.json
     └── figures/                     # defense_v4/ 下为新版配图，ppt/ 为旧版技术素材
@@ -142,7 +142,7 @@ OmniBehavior/
 
 ### 1. 复用已有预测更新报告
 
-使用[第 12 页架构图](outputs/figures/defense_v4/p12_architecture.png)、[第 24 页整体对照](outputs/figures/defense_v4/p24_systems.png)及[按页索引](ppt_outline_and_qa.md)。13 张原生图表的工作簿嵌在 PPT 内。第 25 页使用 600 条分层切片，第 26 页使用完整融合模型做五折未见用户检验。两者都不与第 24 页直接混排。早期 PPT、story 系列和旧版 fig10 留作历史参考。
+使用[第 12 页架构图](outputs/figures/defense_v4/p12_architecture.png)、[第 24 页整体对照](outputs/figures/defense_v4/p24_systems.png)及[按页索引](ppt_outline_and_qa.md)。14 张原生图表的工作簿嵌在 PPT 内。第 25 页使用 600 条分层切片，第 26 页使用完整融合模型做五折未见用户检验。两者都不与第 24 页直接混排。早期 PPT、story 系列和旧版 fig10 留作历史参考。
 
 使用现有预测重算配对统计及更新实验报告可运行以下命令。PPT 和独立图片使用 [defense 构建流程](src/defense/README.md)。
 
