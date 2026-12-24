@@ -116,7 +116,7 @@ def explain(main):
                 mean_gates=gates.mean(0).tolist(),cases=cases)
 
 
-def evaluate():
+def evaluate(*, save=True, legacy_llm=False):
     main=ensemble("main")
     preds={"main":main}
     for name in ("no_attention","shuffle","short_off","long_off","cross_off","fixed","tower","mlp"):
@@ -157,11 +157,18 @@ def evaluate():
                 rounds[file.stem]=[int(z["best"]),int(z["rounds"]),round(float(z["seconds"]),1)]
     data=dict(metrics=["eng_within_user_auc","deep_within_user_auc","rel_nmae"],
               n=len(ids),valid=int(valid.sum()),user_counts=[len(u.per_user_auc(uid,y[i],main[i])) for i in (0,1)],
-              models=stats,fold_scores=fold_scores,training=rounds,explanation=explain(main),
-              llm_metrics=["eng_auc","eng_pr_auc","deep_auc","rel_nmae"],llm=llm(main,preds["lightgbm"]))
-    v.dump(out/"results.json",data)
-    np.savez(out/"ensemble.npz",test_ids=ids,**preds)
+              models=stats,fold_scores=fold_scores,training=rounds,explanation=explain(main))
+    if legacy_llm:
+        data.update(llm_metrics=["eng_auc","eng_pr_auc","deep_auc","rel_nmae"],
+                    llm=llm(main,preds["lightgbm"]))
+    if save:
+        v.dump(out/"results.json",data)
+        np.savez(out/"ensemble.npz",test_ids=ids,**preds)
+    return data
 
 
 if __name__=="__main__":
-    evaluate()
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--legacy-llm", action="store_true", help="Also score the original 600-row pilot")
+    evaluate(legacy_llm=parser.parse_args().legacy_llm)

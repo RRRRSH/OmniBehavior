@@ -168,7 +168,7 @@ def run(selected):
         fold=int(job[-1]) if job.startswith("fold") else None
         idx=v.split(df,fold)
         if fold is not None:
-            assert (v.OUT/f"pca_{fold}.npz").exists()
+            v.OUT.mkdir(parents=True,exist_ok=True)
             v.pca_for_fold(df,fold,idx)
         m.RealtimeGRUAttentionExpert=LastOnly if job=="no_attention" else original
         for seed in pending:

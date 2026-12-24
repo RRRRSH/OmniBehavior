@@ -29,7 +29,7 @@ if __name__ == "__main__":
     kept, dropped = features(prof)
     (OUT / "features.json").write_text(json.dumps(dict(kept=kept, removed=dropped), indent=2))
     print("kept", len(kept), "removed", len(dropped))
-    # All scoring is done separately in 28, skip unused Spearman diagnostics.
+    # The v5 comparison is scored in 33_evaluate151.py.
     m.evaluate_predictions = lambda *args: None
     parts = [df[df.split == s] for s in ("train", "val", "test")]
     res = m.fit_tuned_lgb_ensemble(*parts, kept)

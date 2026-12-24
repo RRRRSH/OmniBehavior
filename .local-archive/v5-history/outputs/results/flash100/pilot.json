@@ -1,0 +1,46 @@
+{
+  "requested": 100,
+  "first_ok": 100,
+  "valid": 100,
+  "attempts": 100,
+  "statuses": {
+    "ok": 100
+  },
+  "finishes": {
+    "stop": 100
+  },
+  "models": {
+    "group/auto-dfmodel": 100
+  },
+  "wall_seconds": 36.125,
+  "mean_call_seconds": 3.0725903415679934,
+  "median_call_seconds": 2.9684486389160156,
+  "tokens": {
+    "prompt_tokens": 88384,
+    "completion_tokens": 2773
+  },
+  "metrics": {
+    "engage_prob": {
+      "positives": 12,
+      "users": 2,
+      "within_auc": 0.6330555555555556,
+      "auc": 0.9327651515151516,
+      "ap": 0.5995774693143114,
+      "f1_at_half": 0.4444444444444444,
+      "mean_prediction": 0.100213,
+      "distinct": 35
+    },
+    "deep10_prob": {
+      "positives": 53,
+      "users": 5,
+      "within_auc": 0.5571338383838385,
+      "auc": 0.6272581292653553,
+      "ap": 0.6317571076394947,
+      "f1_at_half": 0.5116279069767442,
+      "mean_prediction": 0.41540000000000005,
+      "distinct": 26
+    },
+    "nmae": 0.1979573076088972,
+    "duration_score_approx": 63.18517102200383
+  }
+}
